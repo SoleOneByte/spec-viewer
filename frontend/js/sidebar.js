@@ -100,6 +100,53 @@ export function renderSidebar(state) {
   updateSidebarFooter(state);
 }
 
+function setDirtyDotOnLabel(labelEl, hasDirty, title) {
+  if (!labelEl) return;
+  const existing = labelEl.querySelector('.f-dirty');
+  if (hasDirty && !existing) {
+    const dot = document.createElement('span');
+    dot.className = 'f-dirty';
+    dot.title = title;
+    dot.textContent = '●';
+    labelEl.prepend(dot);
+  } else if (!hasDirty && existing) {
+    existing.remove();
+  }
+}
+
+export function updateSidebarSelection(state) {
+  const listEl = $('#fileList');
+  if (!listEl) return;
+  const items = listEl.querySelectorAll('.file-item');
+  for (const item of items) {
+    item.classList.toggle('active', item.dataset.path === state.currentPath);
+  }
+}
+
+export function updateSidebarDirtyDot(state, relPath) {
+  const listEl = $('#fileList');
+  if (!listEl) return;
+
+  const isDirty = Boolean(relPath && state.drafts?.has(relPath));
+  const items = listEl.querySelectorAll('.file-item');
+  for (const item of items) {
+    if (!relPath || item.dataset.path === relPath) {
+      const itemDirty = relPath ? isDirty : Boolean(state.drafts?.has(item.dataset.path));
+      setDirtyDotOnLabel(item.querySelector('.f-name'), itemDirty, '有未保存修改');
+    }
+  }
+
+  const dirtyPaths = state.drafts ? Array.from(state.drafts.keys()) : [];
+  const dirs = listEl.querySelectorAll('.tree-dir');
+  for (const dirEl of dirs) {
+    const dirPath = dirEl.dataset.dir;
+    const dirDirty = Boolean(dirPath && dirtyPaths.some((p) => p.startsWith(dirPath + '/')));
+    setDirtyDotOnLabel(dirEl.querySelector('.dir-name'), dirDirty, '包含未保存修改');
+  }
+
+  updateSidebarFooter(state);
+}
+
 export function updateSidebarFooter(state) {
   const countEl = $('#sbCount');
   const statusEl = $('#sbStatus');

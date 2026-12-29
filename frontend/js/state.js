@@ -22,13 +22,17 @@ export function byPath(relPath) {
 }
 
 export function expandAncestors(relPath) {
-  if (!relPath) return;
+  if (!relPath) return false;
   const parts = relPath.split('/');
   let acc = '';
+  let changed = false;
   for (let i = 0; i < parts.length - 1; i++) {
     acc = acc ? `${acc}/${parts[i]}` : parts[i];
-    state.collapsedDirs.delete(acc);
+    if (state.collapsedDirs.delete(acc)) {
+      changed = true;
+    }
   }
+  return changed;
 }
 
 export function resetWorkspaceState() {

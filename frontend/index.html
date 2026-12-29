@@ -103,73 +103,74 @@
         </div>
       </header>
 
-      <div id="richToolbar" class="rich-toolbar" hidden>
-        <div class="rt-inner">
-          <button class="rt-btn" type="button" data-rt="paragraph" title="正文段落">¶</button>
-          <span class="rt-sep"></span>
-          <button class="rt-btn" type="button" data-rt="h1" title="一级标题">H<small>1</small></button>
-          <button class="rt-btn" type="button" data-rt="h2" title="二级标题">H<small>2</small></button>
-          <button class="rt-btn" type="button" data-rt="h3" title="三级标题">H<small>3</small></button>
-          <span class="rt-sep"></span>
-          <button class="rt-btn" type="button" data-rt="bold" title="加粗 (Cmd/Ctrl+B)"><b>B</b></button>
-          <button class="rt-btn" type="button" data-rt="italic" title="斜体 (Cmd/Ctrl+I)"><i>I</i></button>
-          <button class="rt-btn" type="button" data-rt="strike" title="删除线"><s>S</s></button>
-          <button class="rt-btn" type="button" data-rt="code" title="行内代码">&lt;/&gt;</button>
-          <span class="rt-sep"></span>
-          <button class="rt-btn" type="button" data-rt="bulletList" title="无序列表">
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="3" cy="4" r="1" fill="currentColor" stroke="none"/><circle cx="3" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="3" cy="12" r="1" fill="currentColor" stroke="none"/><path d="M6.5 4h7M6.5 8h7M6.5 12h7"/></svg>
-          </button>
-          <button class="rt-btn" type="button" data-rt="orderedList" title="有序列表">
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.2 3.2h1v2.6M2 10.2c.4-.5 1.3-.5 1.5.1.2.6-.7 1-.7 1.7h1.2"/><path d="M6.5 4h7M6.5 8h7M6.5 12h7"/></svg>
-          </button>
-          <button class="rt-btn" type="button" data-rt="taskList" title="待办清单">
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="4" height="4" rx="1"/><path d="M3 10.5l1 1 2-2"/><path d="M8.5 4.5h5M8.5 11h5"/></svg>
-          </button>
-          <span class="rt-sep"></span>
-          <button class="rt-btn" type="button" data-rt="blockquote" title="引用">
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor"><path d="M3.5 4.5h3v3.5c0 1.7-.9 3-2.5 3.6l-.5-1.1c.9-.4 1.4-1.1 1.5-2H3.5V4.5zm6 0h3v3.5c0 1.7-.9 3-2.5 3.6l-.5-1.1c.9-.4 1.4-1.1 1.5-2H9.5V4.5z"/></svg>
-          </button>
-          <button class="rt-btn" type="button" data-rt="link" title="插入/编辑链接">
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 9.5l3-3M5 7.5L3.8 8.7a2.1 2.1 0 103 3L8 10.5M11 8.5l1.2-1.2a2.1 2.1 0 10-3-3L8 5.5"/></svg>
-          </button>
-          <button class="rt-btn" type="button" data-rt="image" title="插入图片">
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.8"/><circle cx="5.5" cy="6.2" r="1"/><path d="M2.5 11.5l3.3-3.2 2.4 2.3 2.2-2.1 3.1 3"/></svg>
-          </button>
-          <div class="rt-more-wrap">
-            <button id="rtMoreBtn" class="rt-btn" type="button" title="更多格式">⋯</button>
-            <div id="rtMoreMenu" class="rt-menu" hidden>
-              <div class="rt-menu-sec">标题</div>
-              <button class="rt-menu-item" type="button" data-rt="h4"><span class="rt-mi-tag">H<small>4</small></span><span>标题 4</span></button>
-              <button class="rt-menu-item" type="button" data-rt="h5"><span class="rt-mi-tag">H<small>5</small></span><span>标题 5</span></button>
-              <div class="rt-menu-sep"></div>
-              <button class="rt-menu-item" type="button" data-rt="details"><span class="rt-mi-tag">›</span><span>可折叠小节</span></button>
-              <button class="rt-menu-item" type="button" data-rt="codeBlock"><span class="rt-mi-tag">{ }</span><span>代码块</span></button>
-              <button class="rt-menu-item" type="button" data-rt="mermaid"><span class="rt-mi-tag">◇</span><span>Mermaid 流程图</span></button>
-              <button class="rt-menu-item" type="button" data-rt="table"><span class="rt-mi-tag">⊞</span><span>插入表格 (3×3)</span></button>
-              <button class="rt-menu-item" type="button" data-rt="hr"><span class="rt-mi-tag">—</span><span>分割线</span></button>
-              <div id="rtTableActions" class="rt-table-actions" hidden>
-                <div class="rt-menu-sep"></div>
-                <div class="rt-menu-sec">表格操作</div>
-                <button class="rt-menu-item" type="button" data-rt="addRowAfter"><span class="rt-mi-tag">+行</span><span>在下方插入行</span></button>
-                <button class="rt-menu-item" type="button" data-rt="addColAfter"><span class="rt-mi-tag">+列</span><span>在右侧插入列</span></button>
-                <button class="rt-menu-item" type="button" data-rt="delRow"><span class="rt-mi-tag">−行</span><span>删除当前行</span></button>
-                <button class="rt-menu-item" type="button" data-rt="delCol"><span class="rt-mi-tag">−列</span><span>删除当前列</span></button>
-                <button class="rt-menu-item danger" type="button" data-rt="delTable"><span class="rt-mi-tag">✕</span><span>删除表格</span></button>
+      <div id="workspaceBody">
+        <div class="doc-col">
+          <div id="richToolbar" class="rich-toolbar" hidden>
+            <div class="rt-inner">
+              <button class="rt-btn" type="button" data-rt="paragraph" title="正文段落">¶</button>
+              <span class="rt-sep"></span>
+              <button class="rt-btn" type="button" data-rt="h1" title="一级标题">H<small>1</small></button>
+              <button class="rt-btn" type="button" data-rt="h2" title="二级标题">H<small>2</small></button>
+              <button class="rt-btn" type="button" data-rt="h3" title="三级标题">H<small>3</small></button>
+              <span class="rt-sep"></span>
+              <button class="rt-btn" type="button" data-rt="bold" title="加粗 (Cmd/Ctrl+B)"><b>B</b></button>
+              <button class="rt-btn" type="button" data-rt="italic" title="斜体 (Cmd/Ctrl+I)"><i>I</i></button>
+              <button class="rt-btn" type="button" data-rt="strike" title="删除线"><s>S</s></button>
+              <button class="rt-btn" type="button" data-rt="code" title="行内代码">&lt;/&gt;</button>
+              <span class="rt-sep"></span>
+              <button class="rt-btn" type="button" data-rt="bulletList" title="无序列表">
+                <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="3" cy="4" r="1" fill="currentColor" stroke="none"/><circle cx="3" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="3" cy="12" r="1" fill="currentColor" stroke="none"/><path d="M6.5 4h7M6.5 8h7M6.5 12h7"/></svg>
+              </button>
+              <button class="rt-btn" type="button" data-rt="orderedList" title="有序列表">
+                <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.2 3.2h1v2.6M2 10.2c.4-.5 1.3-.5 1.5.1.2.6-.7 1-.7 1.7h1.2"/><path d="M6.5 4h7M6.5 8h7M6.5 12h7"/></svg>
+              </button>
+              <button class="rt-btn" type="button" data-rt="taskList" title="待办清单">
+                <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="4" height="4" rx="1"/><path d="M3 10.5l1 1 2-2"/><path d="M8.5 4.5h5M8.5 11h5"/></svg>
+              </button>
+              <span class="rt-sep"></span>
+              <button class="rt-btn" type="button" data-rt="blockquote" title="引用">
+                <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor"><path d="M3.5 4.5h3v3.5c0 1.7-.9 3-2.5 3.6l-.5-1.1c.9-.4 1.4-1.1 1.5-2H3.5V4.5zm6 0h3v3.5c0 1.7-.9 3-2.5 3.6l-.5-1.1c.9-.4 1.4-1.1 1.5-2H9.5V4.5z"/></svg>
+              </button>
+              <button class="rt-btn" type="button" data-rt="link" title="插入/编辑链接">
+                <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 9.5l3-3M5 7.5L3.8 8.7a2.1 2.1 0 103 3L8 10.5M11 8.5l1.2-1.2a2.1 2.1 0 10-3-3L8 5.5"/></svg>
+              </button>
+              <button class="rt-btn" type="button" data-rt="image" title="插入图片">
+                <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.8"/><circle cx="5.5" cy="6.2" r="1"/><path d="M2.5 11.5l3.3-3.2 2.4 2.3 2.2-2.1 3.1 3"/></svg>
+              </button>
+              <div class="rt-more-wrap">
+                <button id="rtMoreBtn" class="rt-btn" type="button" title="更多格式">⋯</button>
+                <div id="rtMoreMenu" class="rt-menu" hidden>
+                  <div class="rt-menu-sec">标题</div>
+                  <button class="rt-menu-item" type="button" data-rt="h4"><span class="rt-mi-tag">H<small>4</small></span><span>标题 4</span></button>
+                  <button class="rt-menu-item" type="button" data-rt="h5"><span class="rt-mi-tag">H<small>5</small></span><span>标题 5</span></button>
+                  <div class="rt-menu-sep"></div>
+                  <button class="rt-menu-item" type="button" data-rt="details"><span class="rt-mi-tag">›</span><span>可折叠小节</span></button>
+                  <button class="rt-menu-item" type="button" data-rt="codeBlock"><span class="rt-mi-tag">{ }</span><span>代码块</span></button>
+                  <button class="rt-menu-item" type="button" data-rt="mermaid"><span class="rt-mi-tag">◇</span><span>Mermaid 流程图</span></button>
+                  <button class="rt-menu-item" type="button" data-rt="table"><span class="rt-mi-tag">⊞</span><span>插入表格 (3×3)</span></button>
+                  <button class="rt-menu-item" type="button" data-rt="hr"><span class="rt-mi-tag">—</span><span>分割线</span></button>
+                  <div id="rtTableActions" class="rt-table-actions" hidden>
+                    <div class="rt-menu-sep"></div>
+                    <div class="rt-menu-sec">表格操作</div>
+                    <button class="rt-menu-item" type="button" data-rt="addRowAfter"><span class="rt-mi-tag">+行</span><span>在下方插入行</span></button>
+                    <button class="rt-menu-item" type="button" data-rt="addColAfter"><span class="rt-mi-tag">+列</span><span>在右侧插入列</span></button>
+                    <button class="rt-menu-item" type="button" data-rt="delRow"><span class="rt-mi-tag">−行</span><span>删除当前行</span></button>
+                    <button class="rt-menu-item" type="button" data-rt="delCol"><span class="rt-mi-tag">−列</span><span>删除当前列</span></button>
+                    <button class="rt-menu-item danger" type="button" data-rt="delTable"><span class="rt-mi-tag">✕</span><span>删除表格</span></button>
+                  </div>
+                </div>
               </div>
             </div>
+            <div id="rtLinkPop" class="rt-link-pop" hidden>
+              <input id="rtLinkInput" type="text" placeholder="输入链接地址（如 https://... 或 ./doc.md）">
+              <button id="rtLinkApply" class="btn small primary" type="button">应用</button>
+              <button id="rtLinkOpen" class="btn small" type="button" hidden>打开</button>
+              <button id="rtLinkRemove" class="btn small" type="button" hidden>移除</button>
+            </div>
           </div>
+          <div id="content"></div>
+          <button id="backTop" type="button" title="回到顶部">↑</button>
         </div>
-        <div id="rtLinkPop" class="rt-link-pop" hidden>
-          <input id="rtLinkInput" type="text" placeholder="输入链接地址（如 https://... 或 ./doc.md）">
-          <button id="rtLinkApply" class="btn small primary" type="button">应用</button>
-          <button id="rtLinkOpen" class="btn small" type="button" hidden>打开</button>
-          <button id="rtLinkRemove" class="btn small" type="button" hidden>移除</button>
-        </div>
-      </div>
-
-      <div id="workspaceBody">
-        <div id="content"></div>
-        <button id="backTop" type="button" title="回到顶部">↑</button>
         <aside id="outline">
           <div class="ol-title">大纲</div>
           <nav id="outlineNav"></nav>

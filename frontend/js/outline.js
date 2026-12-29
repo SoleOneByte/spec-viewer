@@ -4,6 +4,7 @@ const SCROLL_TOP_OFFSET = 20;
 const SPY_THRESHOLD = SCROLL_TOP_OFFSET + 26;
 
 let spyLock = null; // { allIdx, targetTop, expiresAt }
+let lastActiveAllIdx = null;
 
 export function clearOutlineLock() {
   spyLock = null;
@@ -68,6 +69,7 @@ export function collectHeadingEntries() {
 export function buildOutline() {
   const entries = collectHeadingEntries().filter((e) => e.level <= 4);
   const nav = $('#outlineNav');
+  lastActiveAllIdx = null;
   if (!nav) return;
 
   if (!entries.length) {
@@ -84,11 +86,19 @@ export function buildOutline() {
 }
 
 function setActiveOutlineByAllIdx(activeAllIdx) {
+  if (activeAllIdx === lastActiveAllIdx && $('#outlineNav .oc.active')) {
+    return;
+  }
+  lastActiveAllIdx = activeAllIdx;
+
+  let act = null;
   $$('#outlineNav .oc').forEach((oc) => {
     const idx = Number(oc.getAttribute('data-all-idx'));
-    oc.classList.toggle('active', activeAllIdx != null && idx === activeAllIdx);
+    const match = activeAllIdx != null && idx === activeAllIdx;
+    oc.classList.toggle('active', match);
+    if (match) act = oc;
   });
-  const act = $('#outlineNav .oc.active');
+
   const outlinePane = $('#outline');
   if (act && outlinePane) {
     const paneRect = outlinePane.getBoundingClientRect();
@@ -119,21 +129,27 @@ export function updateSpy() {
     spyLock = null;
   }
 
-  const entries = collectHeadingEntries().filter((e) => e.level <= 4);
-  if (!entries.length) return;
+  const art = $('article.md', scroller);
+  if (!art) return;
+  const nodes = art.querySelectorAll('h1,h2,h3,h4,h5,h6');
+  if (!nodes.length) return;
 
   const scrollerTop = scroller.getBoundingClientRect().top;
-  let cur = entries[0];
-  for (let i = 0; i < entries.length; i++) {
-    const r = entries[i].el.getBoundingClientRect();
+  let curIdx = null;
+  for (let i = 0; i < nodes.length; i++) {
+    const el = nodes[i];
+    const level = Number(el.tagName[1]) || 1;
+    if (level > 4) continue;
+    if (curIdx === null) curIdx = i;
+    const r = el.getBoundingClientRect();
     if (r.top - scrollerTop <= SPY_THRESHOLD) {
-      cur = entries[i];
+      curIdx = i;
     } else {
       break;
     }
   }
 
-  setActiveOutlineByAllIdx(cur ? cur.allIdx : null);
+  setActiveOutlineByAllIdx(curIdx);
 }
 
 function showNonMutatingFlash(scroller, el) {

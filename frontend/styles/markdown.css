@@ -1,5 +1,6 @@
 /* ---------- seamless markdown article ---------- */
 article.md {
+  width: 100%;
   max-width: var(--docw, 980px);
   margin: 0 auto;
   padding: 34px 48px 84px;
@@ -185,8 +186,10 @@ mark { background: var(--mark-bg); color: var(--mark-text); padding: 0 2px; bord
   tab-size: 2;
 }
 .edit-wrap .md-editor {
+  width: 100%;
   max-width: var(--docw, 980px);
   margin: 0 auto;
+  padding: 24px 48px 56px;
 }
 
 .split-pane {
@@ -393,7 +396,7 @@ article.md .ProseMirror p.is-editor-empty:first-child::before {
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }
-  #app, #main, #workspaceBody { display: block; height: auto; overflow: visible; background: #ffffff !important; }
+  #app, #main, #workspaceBody, .doc-col { display: block; height: auto; overflow: visible; background: #ffffff !important; }
   #sidebar, .titlebar, .rich-toolbar, #outline, #backTop, #toast, #dropOverlay,
   .code-copy, .tbl-copy, .h-anchor, .editor-bar, .split-left, .split-resizer,
   .pop, .search-mask, .code-node-bar, .anchor-flash-box { display: none !important; }

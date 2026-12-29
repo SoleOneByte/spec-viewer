@@ -30,7 +30,13 @@ import {
 } from './renderer.js';
 import { renderMermaidBlocks, rerenderMermaidTheme } from './mermaid-runner.js';
 import { buildOutline, clearOutlineLock, scrollToAnchor, updateSpy } from './outline.js';
-import { renderSidebar, renderWorkspacePopover, updateFolderInfo } from './sidebar.js';
+import {
+  renderSidebar,
+  renderWorkspacePopover,
+  updateFolderInfo,
+  updateSidebarDirtyDot,
+  updateSidebarSelection,
+} from './sidebar.js';
 import { closeSearchModal, openSearchModal, runSearch } from './search.js';
 import { RichMarkdownController } from './rich-editor.js';
 
@@ -77,14 +83,19 @@ const richCtrl = new RichMarkdownController({
     rootPath: state.rootPath,
     currentPath: state.currentPath,
   }),
-  onDirtyChange: (nextMd, isDirty) => {
-    if (!state.currentPath) return;
-    if (isDirty) state.drafts.set(state.currentPath, nextMd);
-    else state.drafts.delete(state.currentPath);
-    updateSaveButton();
-    renderSidebar(state);
+  onDirtyChange: (nextMd, isDirty, relPath = state.currentPath) => {
+    const targetPath = relPath || state.currentPath;
+    if (!targetPath) return;
+    const wasDirty = state.drafts.has(targetPath);
+    if (isDirty) state.drafts.set(targetPath, nextMd);
+    else state.drafts.delete(targetPath);
+    if (wasDirty !== isDirty) {
+      updateSaveButton();
+      updateSidebarDirtyDot(state, targetPath);
+    }
   },
-  onHeadingsChange: (art, mdText) => {
+  onHeadingsChange: (art, mdText, relPath = state.currentPath) => {
+    if (relPath && relPath !== state.currentPath) return;
     buildOutline();
     updateSpy();
     const entry = byPath(state.currentPath);
@@ -226,7 +237,7 @@ async function fetchDoc(entry) {
   const record = {
     modified_ms: doc.modified_ms,
     text: doc.text,
-    html: parseToSafeHtml(doc.text),
+    html: null,
     lossy_utf8: doc.lossy_utf8,
   };
   state.docCache.set(entry.rel_path, record);
@@ -271,11 +282,16 @@ async function renderArticleInto(container, entry, text, expectedView, anchor = 
 }
 
 async function showDoc(entry, anchor = '', restoreScrollTop = null) {
+  richCtrl.flushPendingSync();
   clearOutlineLock();
   state.currentPath = entry.rel_path;
   state.view = 'render';
   updateSeg();
-  renderSidebar(state);
+  if ($('#fileList .file-item')) {
+    updateSidebarSelection(state);
+  } else {
+    renderSidebar(state);
+  }
   document.body.classList.add('has-doc');
 
   let record;
@@ -355,12 +371,15 @@ function bindEditorTextarea(container, entry, diskText, onLiveUpdate) {
 
   ta.addEventListener('input', () => {
     const val = ta.value;
+    const wasDirty = state.drafts.has(entry.rel_path);
     const isDirty = val !== diskText;
     if (isDirty) state.drafts.set(entry.rel_path, val);
     else state.drafts.delete(entry.rel_path);
 
-    updateSaveButton();
-    renderSidebar(state);
+    if (wasDirty !== isDirty) {
+      updateSaveButton();
+      updateSidebarDirtyDot(state, entry.rel_path);
+    }
 
     const bar = $('.editor-bar', container);
     if (bar) {
@@ -387,7 +406,11 @@ async function showEdit(entry) {
   state.currentPath = entry.rel_path;
   state.view = 'edit';
   updateSeg();
-  renderSidebar(state);
+  if ($('#fileList .file-item')) {
+    updateSidebarSelection(state);
+  } else {
+    renderSidebar(state);
+  }
   document.body.classList.add('has-doc');
 
   let record;
@@ -447,7 +470,11 @@ async function showSplit(entry, anchor = '') {
   state.currentPath = entry.rel_path;
   state.view = 'split';
   updateSeg();
-  renderSidebar(state);
+  if ($('#fileList .file-item')) {
+    updateSidebarSelection(state);
+  } else {
+    renderSidebar(state);
+  }
   document.body.classList.add('has-doc');
 
   let record;
@@ -502,7 +529,9 @@ async function showSplit(entry, anchor = '') {
 function openFile(relPath, anchor = '') {
   const entry = byPath(relPath);
   if (!entry) return;
-  expandAncestors(relPath);
+  if (expandAncestors(relPath)) {
+    renderSidebar(state);
+  }
   if (anchor) {
     if (state.view === 'split') showSplit(entry, anchor);
     else showDoc(entry, anchor);
@@ -514,6 +543,9 @@ function openFile(relPath, anchor = '') {
 }
 
 async function saveCurrentDoc() {
+  if (state.view === 'render') {
+    richCtrl.flushPendingSync();
+  }
   const entry = byPath(state.currentPath);
   if (!entry) return;
   const draft = state.drafts.get(entry.rel_path);
@@ -529,7 +561,7 @@ async function saveCurrentDoc() {
     state.docCache.set(entry.rel_path, {
       modified_ms: saved.modified_ms,
       text: saved.text,
-      html: parseToSafeHtml(saved.text),
+      html: null,
       lossy_utf8: false,
     });
     state.drafts.delete(entry.rel_path);
@@ -537,7 +569,7 @@ async function saveCurrentDoc() {
       richCtrl.markSaved();
     }
     updateSaveButton();
-    renderSidebar(state);
+    updateSidebarDirtyDot(state, entry.rel_path);
 
     const bar = $('.editor-bar');
     if (bar) {
@@ -628,6 +660,9 @@ function collectExportCss() {
 }
 
 async function exportCurrentDoc() {
+  if (state.view === 'render') {
+    richCtrl.flushPendingSync();
+  }
   const entry = byPath(state.currentPath);
   if (!entry) {
     toast('请先打开一篇文档');
@@ -708,6 +743,9 @@ async function exportCurrentDoc() {
 }
 
 async function printCurrentDoc() {
+  if (state.view === 'render') {
+    richCtrl.flushPendingSync();
+  }
   const entry = byPath(state.currentPath);
   if (!entry) {
     toast('请先打开一篇文档');

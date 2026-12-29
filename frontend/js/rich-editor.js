@@ -340,12 +340,19 @@ export class RichMarkdownController {
     this.suppressUpdate = false;
     this.wiredToolbar = false;
     this.mermaidPromises = [];
+    this.toolbarRaf = 0;
+    this.syncTimer = null;
+    this.pendingSync = false;
+    this.lastTableActive = null;
+    this.lastBtnStates = new Map();
   }
 
   mount(container, relPath, markdownText, isAlreadyDirty = false) {
     this.destroy();
     this.currentRelPath = relPath;
     this.mermaidPromises = [];
+    this.lastTableActive = null;
+    this.lastBtnStates.clear();
 
     const lib = getRichLib();
     if (!lib) {
@@ -414,15 +421,16 @@ export class RichMarkdownController {
       ],
       content: markdownText,
       onSelectionUpdate: () => {
-        this.syncToolbarState();
+        this.scheduleToolbarSync();
       },
       onUpdate: ({ transaction }) => {
-        this.syncToolbarState();
+        this.scheduleToolbarSync();
         if (this.suppressUpdate || !transaction.docChanged) return;
-        const nextMd = this.getMarkdown();
-        const changed = nextMd !== this.baselineMd;
-        this.onDirtyChange?.(nextMd, changed);
-        this.syncHeadings();
+        this.pendingSync = true;
+        clearTimeout(this.syncTimer);
+        this.syncTimer = setTimeout(() => {
+          this.flushPendingSync();
+        }, 220);
       },
     });
 
@@ -433,7 +441,20 @@ export class RichMarkdownController {
     this.wireToolbarOnce();
     this.setToolbarVisible(true);
     this.syncToolbarState();
-    this.syncHeadings();
+    this.syncHeadings(isAlreadyDirty ? undefined : markdownText);
+  }
+
+  flushPendingSync() {
+    if (this.syncTimer) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
+    if (!this.pendingSync || !this.editor) return;
+    this.pendingSync = false;
+    const nextMd = this.getMarkdown();
+    const changed = nextMd !== this.baselineMd;
+    this.onDirtyChange?.(nextMd, changed, this.currentRelPath);
+    this.syncHeadings(nextMd);
   }
 
   getMarkdown() {
@@ -447,6 +468,11 @@ export class RichMarkdownController {
 
   markSaved() {
     if (!this.editor) return;
+    this.pendingSync = false;
+    if (this.syncTimer) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
     this.baselineMd = this.getMarkdown();
   }
 
@@ -454,6 +480,7 @@ export class RichMarkdownController {
     if (!this.editor) return;
     const art = this.getRootElement();
     if (!art) return;
+    this.flushPendingSync();
     // Re-trigger mermaid nodes by reading current markdown and resetting without marking dirty
     const curMd = this.getMarkdown();
     const prevBase = this.baselineMd;
@@ -462,7 +489,7 @@ export class RichMarkdownController {
     this.editor.commands.setContent(curMd);
     this.baselineMd = wasDirty ? prevBase : this.getMarkdown();
     this.suppressUpdate = false;
-    this.syncHeadings();
+    this.syncHeadings(curMd);
   }
 
   setToolbarVisible(visible) {
@@ -488,12 +515,13 @@ export class RichMarkdownController {
     await Promise.allSettled(pending);
   }
 
-  syncHeadings() {
+  syncHeadings(markdownText) {
     const art = this.getRootElement();
     if (!art) return;
     // Never mutate attributes on ProseMirror's <h1..h6> DOM nodes directly,
     // otherwise ProseMirror's DOMObserver marks Damage.Structure and replaces the nodes!
-    this.onHeadingsChange?.(art, this.getMarkdown());
+    const md = markdownText !== undefined ? markdownText : this.getMarkdown();
+    this.onHeadingsChange?.(art, md, this.currentRelPath);
   }
 
   wireClickHandling(mountEl) {
@@ -527,6 +555,14 @@ export class RichMarkdownController {
     input.select();
   }
 
+  scheduleToolbarSync() {
+    if (this.toolbarRaf) return;
+    this.toolbarRaf = requestAnimationFrame(() => {
+      this.toolbarRaf = 0;
+      this.syncToolbarState();
+    });
+  }
+
   syncToolbarState() {
     const bar = $('#richToolbar');
     if (!bar || bar.hidden || !this.editor) return;
@@ -552,14 +588,23 @@ export class RichMarkdownController {
       details: ed.isActive('specDetails'),
     };
 
-    $$('[data-rt]', bar).forEach((btn) => {
+    const buttons = bar.querySelectorAll('[data-rt]');
+    for (const btn of buttons) {
       const key = btn.getAttribute('data-rt');
-      btn.classList.toggle('on', !!map[key]);
-    });
+      const active = !!map[key];
+      if (this.lastBtnStates.get(btn) !== active) {
+        this.lastBtnStates.set(btn, active);
+        btn.classList.toggle('on', active);
+      }
+    }
 
     const tableSec = $('#rtTableActions');
     if (tableSec) {
-      tableSec.hidden = !ed.isActive('table');
+      const tableActive = ed.isActive('table');
+      if (this.lastTableActive !== tableActive) {
+        this.lastTableActive = tableActive;
+        tableSec.hidden = !tableActive;
+      }
     }
   }
 
@@ -759,10 +804,18 @@ export class RichMarkdownController {
   }
 
   destroy() {
+    this.flushPendingSync();
+    if (this.toolbarRaf) {
+      cancelAnimationFrame(this.toolbarRaf);
+      this.toolbarRaf = 0;
+    }
+    this.lastBtnStates.clear();
+    this.lastTableActive = null;
     this.setToolbarVisible(false);
     if (this.editor) {
       this.editor.destroy();
       this.editor = null;
     }
+    this.currentRelPath = '';
   }
 }

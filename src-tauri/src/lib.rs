@@ -84,14 +84,20 @@ async fn open_workspace(
 
 #[tauri::command]
 async fn read_doc(
+    app: AppHandle,
     window: WebviewWindow,
     registry: State<'_, WorkspaceRegistry>,
-    config: State<'_, ConfigStore>,
     rel_path: String,
 ) -> Result<DocContent, AppError> {
     let doc = registry.read_doc(window.label(), &rel_path)?;
     if let Ok(root) = registry.canonical_root(window.label()) {
-        let _ = config.update_last_file(&display_path(&root), &doc.rel_path);
+        let root_path = display_path(&root);
+        let rel = doc.rel_path.clone();
+        std::thread::spawn(move || {
+            if let Some(cfg) = app.try_state::<ConfigStore>() {
+                let _ = cfg.update_last_file(&root_path, &rel);
+            }
+        });
     }
     Ok(doc)
 }
