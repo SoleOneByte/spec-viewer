@@ -8,10 +8,13 @@ export const state = {
   docCache: new Map(),  // rel_path -> { modified_ms, text, html, lossy_utf8 }
   drafts: new Map(),    // rel_path -> unsaved text
   collapsedDirs: new Set(), // collapsed folder rel_paths in sidebar tree
+  workspaceCollapsed: false, // whether active workspace tree is collapsed
   prefs: {
     theme: 'system',
     doc_width: '980',
     outline_visible: true,
+    sidebar_width: 250,
+    outline_width: 218,
     recent_workspaces: [],
   },
 };
@@ -43,4 +46,5 @@ export function resetWorkspaceState() {
   state.docCache.clear();
   state.drafts.clear();
   state.collapsedDirs.clear();
+  state.workspaceCollapsed = false;
 }

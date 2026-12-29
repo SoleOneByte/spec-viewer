@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 
-const MAX_RECENT_WORKSPACES: usize = 10;
+const MAX_RECENT_WORKSPACES: usize = 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecentWorkspace {
@@ -17,12 +17,24 @@ pub struct RecentWorkspace {
     pub last_opened_ms: u64,
 }
 
+fn default_sidebar_width() -> u32 {
+    250
+}
+
+fn default_outline_width() -> u32 {
+    218
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserPreferences {
     pub theme: String,
     pub doc_width: String,
     pub outline_visible: bool,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: u32,
+    #[serde(default = "default_outline_width")]
+    pub outline_width: u32,
     pub recent_workspaces: Vec<RecentWorkspace>,
 }
 
@@ -32,6 +44,8 @@ impl Default for UserPreferences {
             theme: "system".to_string(),
             doc_width: "980".to_string(),
             outline_visible: true,
+            sidebar_width: default_sidebar_width(),
+            outline_width: default_outline_width(),
             recent_workspaces: Vec::new(),
         }
     }
@@ -71,25 +85,33 @@ impl ConfigStore {
         let now = now_millis();
         {
             let mut guard = self.prefs.write().expect("config lock poisoned");
-            let prev_last_file = guard
-                .recent_workspaces
-                .iter()
-                .find(|w| w.path == path)
-                .and_then(|w| w.last_file.clone());
-
-            guard.recent_workspaces.retain(|w| w.path != path);
-            guard.recent_workspaces.insert(
-                0,
-                RecentWorkspace {
-                    path: path.to_string(),
-                    name: name.to_string(),
-                    last_file: prev_last_file,
-                    last_opened_ms: now,
-                },
-            );
-            guard.recent_workspaces.truncate(MAX_RECENT_WORKSPACES);
+            if let Some(existing) = guard.recent_workspaces.iter_mut().find(|w| w.path == path) {
+                existing.name = name.to_string();
+                existing.last_opened_ms = now;
+            } else {
+                guard.recent_workspaces.insert(
+                    0,
+                    RecentWorkspace {
+                        path: path.to_string(),
+                        name: name.to_string(),
+                        last_file: None,
+                        last_opened_ms: now,
+                    },
+                );
+                guard.recent_workspaces.truncate(MAX_RECENT_WORKSPACES);
+            }
         }
         self.persist()
+    }
+
+    pub fn remove_recent_workspace(&self, path: &str) -> Result<UserPreferences, AppError> {
+        let snapshot = {
+            let mut guard = self.prefs.write().expect("config lock poisoned");
+            guard.recent_workspaces.retain(|w| w.path != path);
+            guard.clone()
+        };
+        self.persist()?;
+        Ok(snapshot)
     }
 
     pub fn update_last_file(&self, workspace_path: &str, rel_path: &str) -> Result<(), AppError> {
@@ -147,6 +169,9 @@ mod tests {
         let reloaded = ConfigStore::load_or_default(dir.clone());
         assert_eq!(reloaded.last_file_for("/tmp/docs").as_deref(), Some("DESIGN.md"));
         assert_eq!(reloaded.get().recent_workspaces.len(), 1);
+
+        let updated = reloaded.remove_recent_workspace("/tmp/docs").unwrap();
+        assert!(updated.recent_workspaces.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }

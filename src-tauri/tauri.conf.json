@@ -44,6 +44,11 @@
         "role": "Viewer",
         "mimeType": "text/markdown"
       }
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "languages": ["SimpChinese", "TradChinese", "English"]
+      }
+    }
   }
 }

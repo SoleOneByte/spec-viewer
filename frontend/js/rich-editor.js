@@ -608,6 +608,33 @@ export class RichMarkdownController {
     }
   }
 
+  pasteText(text) {
+    const ed = this.editor;
+    if (!ed || !text) return;
+    ed.commands.focus();
+    if (typeof ed.view?.pasteText === 'function') {
+      ed.view.pasteText(text);
+    } else {
+      this.pastePlainText(text);
+    }
+  }
+
+  pastePlainText(text) {
+    const ed = this.editor;
+    if (!ed || !text) return;
+    ed.commands.focus();
+    if (ed.isActive('codeBlock') || !text.includes('\n')) {
+      ed.view.dispatch(ed.state.tr.insertText(text));
+      return;
+    }
+    const lines = text.split(/\r?\n/);
+    const content = lines.map((line) => ({
+      type: 'paragraph',
+      content: line ? [{ type: 'text', text: line }] : [],
+    }));
+    ed.chain().focus().insertContent(content).run();
+  }
+
   async runCommand(action) {
     const ed = this.editor;
     if (!ed) return;
@@ -766,10 +793,26 @@ export class RichMarkdownController {
 
     $('#rtLinkApply')?.addEventListener('click', () => {
       const url = (linkInput.value || '').trim();
-      if (url) {
-        this.editor?.chain().focus().extendMarkRange('link').setLink({ href: url }).run();
-      } else {
-        this.editor?.chain().focus().extendMarkRange('link').unsetLink().run();
+      const ed = this.editor;
+      if (ed) {
+        if (url) {
+          const { from, to } = ed.state.selection;
+          if (from === to && !ed.isActive('link')) {
+            ed
+              .chain()
+              .focus()
+              .insertContent({
+                type: 'text',
+                text: url,
+                marks: [{ type: 'link', attrs: { href: url } }],
+              })
+              .run();
+          } else {
+            ed.chain().focus().extendMarkRange('link').setLink({ href: url }).run();
+          }
+        } else {
+          ed.chain().focus().extendMarkRange('link').unsetLink().run();
+        }
       }
       this.closePopovers();
     });

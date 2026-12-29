@@ -12,19 +12,15 @@
   <div id="app">
     <aside id="sidebar">
       <div class="sb-top" data-tauri-drag-region>
-        <span class="sb-brand-label" data-tauri-drag-region>Spec 阅读器</span>
+        <span class="sb-ws-title" data-tauri-drag-region>工作区</span>
         <div class="sb-top-actions">
-          <button id="newWinBtn" class="icon-btn" type="button" title="打开新窗口 (Cmd/Ctrl+N)">＋</button>
+          <button id="openFolderBtn" class="icon-btn" type="button" title="打开文件夹 (Cmd/Ctrl+O)" aria-label="打开文件夹">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M1.8 4.2A1.2 1.2 0 013 3h2.8l1.2 1.4H13a1.2 1.2 0 011.2 1.2v6.2A1.2 1.2 0 0113 13H3a1.2 1.2 0 01-1.2-1.2V4.2z"/>
+              <path d="M8 6.8v3.6M6.2 8.6h3.6"/>
+            </svg>
+          </button>
         </div>
-      </div>
-
-      <div class="sb-ws-wrap">
-        <button id="wsBtn" class="ws-btn" type="button" title="切换工作区目录">
-          <span>📁</span>
-          <span id="wsName" class="ws-name">选择工作区…</span>
-          <span class="ws-chev">▾</span>
-        </button>
-        <div id="wsPop" class="ws-pop" hidden></div>
       </div>
 
       <div class="sb-filter">
@@ -38,6 +34,8 @@
         <span id="sbStatus">手动保存生效</span>
       </div>
     </aside>
+
+    <div id="sbResizer" class="pane-resizer" title="拖动调整工作区宽度（双击恢复默认）"></div>
 
     <main id="main">
       <header class="titlebar" data-tauri-drag-region>
@@ -171,6 +169,7 @@
           <div id="content"></div>
           <button id="backTop" type="button" title="回到顶部">↑</button>
         </div>
+        <div id="olResizer" class="pane-resizer" title="拖动调整大纲宽度（双击恢复默认）"></div>
         <aside id="outline">
           <div class="ol-title">大纲</div>
           <nav id="outlineNav"></nav>
@@ -192,6 +191,76 @@
         <div class="sm-empty">输入关键字后按回车，跨当前工作区所有 Markdown 文档搜索</div>
       </div>
     </div>
+  </div>
+
+  <div id="ctxMenu" class="ctx-menu" hidden role="menu">
+    <button class="ctx-item" type="button" data-ctx="link">
+      <span class="ctx-label">添加链接</span>
+    </button>
+    <div class="ctx-sep"></div>
+    <div class="ctx-has-sub">
+      <button class="ctx-item" type="button" data-ctx-sub="format">
+        <span class="ctx-label">格式</span>
+        <span class="ctx-chev">›</span>
+      </button>
+      <div class="ctx-sub" hidden role="menu">
+        <button class="ctx-item" type="button" data-ctx="bold"><span class="ctx-label">粗体</span></button>
+        <button class="ctx-item" type="button" data-ctx="italic"><span class="ctx-label">斜体</span></button>
+        <button class="ctx-item" type="button" data-ctx="strike"><span class="ctx-label">删除线</span></button>
+        <button class="ctx-item" type="button" data-ctx="code"><span class="ctx-label">行内代码</span></button>
+        <button class="ctx-item" type="button" data-ctx="codeBlock"><span class="ctx-label">代码块</span></button>
+        <button class="ctx-item" type="button" data-ctx="blockquote"><span class="ctx-label">引用</span></button>
+      </div>
+    </div>
+    <div class="ctx-has-sub">
+      <button class="ctx-item" type="button" data-ctx-sub="paragraph">
+        <span class="ctx-label">段落</span>
+        <span class="ctx-chev">›</span>
+      </button>
+      <div class="ctx-sub" hidden role="menu">
+        <button class="ctx-item" type="button" data-ctx="paragraph"><span class="ctx-label">正文</span></button>
+        <button class="ctx-item" type="button" data-ctx="h1"><span class="ctx-label">标题 1</span></button>
+        <button class="ctx-item" type="button" data-ctx="h2"><span class="ctx-label">标题 2</span></button>
+        <button class="ctx-item" type="button" data-ctx="h3"><span class="ctx-label">标题 3</span></button>
+        <button class="ctx-item" type="button" data-ctx="h4"><span class="ctx-label">标题 4</span></button>
+        <button class="ctx-item" type="button" data-ctx="h5"><span class="ctx-label">标题 5</span></button>
+        <div class="ctx-sep"></div>
+        <button class="ctx-item" type="button" data-ctx="bulletList"><span class="ctx-label">无序列表</span></button>
+        <button class="ctx-item" type="button" data-ctx="orderedList"><span class="ctx-label">有序列表</span></button>
+        <button class="ctx-item" type="button" data-ctx="taskList"><span class="ctx-label">检查清单</span></button>
+      </div>
+    </div>
+    <div class="ctx-has-sub">
+      <button class="ctx-item" type="button" data-ctx-sub="insert">
+        <span class="ctx-label">插入</span>
+        <span class="ctx-chev">›</span>
+      </button>
+      <div class="ctx-sub" hidden role="menu">
+        <button class="ctx-item" type="button" data-ctx="link"><span class="ctx-label">链接</span></button>
+        <button class="ctx-item" type="button" data-ctx="image"><span class="ctx-label">图片</span></button>
+        <button class="ctx-item" type="button" data-ctx="hr"><span class="ctx-label">分隔线</span></button>
+        <button class="ctx-item" type="button" data-ctx="codeBlock"><span class="ctx-label">代码块</span></button>
+      </div>
+    </div>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item" type="button" data-ctx="cut">
+      <span class="ctx-label">剪切</span>
+      <span class="ctx-kbd" data-ctx-kbd="cut">⌘ X</span>
+    </button>
+    <button class="ctx-item" type="button" data-ctx="copy">
+      <span class="ctx-label">复制</span>
+      <span class="ctx-kbd" data-ctx-kbd="copy">⌘ C</span>
+    </button>
+    <button class="ctx-item" type="button" data-ctx="paste">
+      <span class="ctx-label">粘贴</span>
+    </button>
+    <button class="ctx-item" type="button" data-ctx="pastePlain">
+      <span class="ctx-label">粘贴为纯文本</span>
+    </button>
+    <button class="ctx-item" type="button" data-ctx="selectAll">
+      <span class="ctx-label">全选</span>
+      <span class="ctx-kbd" data-ctx-kbd="selectAll">⌘ A</span>
+    </button>
   </div>
 
   <div id="dropOverlay"><div class="do-inner">📂 释放以加载文件夹</div></div>

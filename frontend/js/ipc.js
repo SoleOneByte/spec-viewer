@@ -70,7 +70,22 @@ export async function writeClipboard(text) {
     await tauri.clipboardManager.writeText(text);
     return true;
   }
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return true;
+  }
   return false;
+}
+
+export async function readClipboard() {
+  const tauri = getTauri();
+  if (tauri?.clipboardManager?.readText) {
+    return (await tauri.clipboardManager.readText()) || '';
+  }
+  if (navigator.clipboard?.readText) {
+    return (await navigator.clipboard.readText()) || '';
+  }
+  return '';
 }
 
 export async function openWorkspace(path) {
@@ -103,6 +118,10 @@ export async function getPreferences() {
 
 export async function savePreferences(prefs) {
   return invokeCmd('save_preferences', { prefs });
+}
+
+export async function removeRecentWorkspace(path) {
+  return invokeCmd('remove_recent_workspace', { path });
 }
 
 export async function takeStartupPath() {

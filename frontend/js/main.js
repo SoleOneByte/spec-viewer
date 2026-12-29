@@ -6,13 +6,13 @@ import {
   getHighlightCss,
   getPreferences,
   openExternalUrl,
-  openNewWindow,
   openWorkspace,
   pickDirectory,
   pickSaveHtmlPath,
   printDoc,
   readAssetDataUrl,
   readDoc,
+  removeRecentWorkspace,
   saveDoc,
   savePreferences,
   subscribeFileDrop,
@@ -32,13 +32,13 @@ import { renderMermaidBlocks, rerenderMermaidTheme } from './mermaid-runner.js';
 import { buildOutline, clearOutlineLock, scrollToAnchor, updateSpy } from './outline.js';
 import {
   renderSidebar,
-  renderWorkspacePopover,
-  updateFolderInfo,
   updateSidebarDirtyDot,
+  updateSidebarFooter,
   updateSidebarSelection,
 } from './sidebar.js';
 import { closeSearchModal, openSearchModal, runSearch } from './search.js';
 import { RichMarkdownController } from './rich-editor.js';
+import { initContextMenu } from './context-menu.js';
 
 const isMac = navigator.platform.toUpperCase().includes('MAC');
 
@@ -147,6 +147,98 @@ function applyDocWidth(v, skipSave = false) {
   updateSpy();
 }
 
+const DEFAULT_SIDEBAR_WIDTH = 250;
+const DEFAULT_OUTLINE_WIDTH = 218;
+
+function clampSidebarWidth(w) {
+  const n = Math.round(Number(w) || DEFAULT_SIDEBAR_WIDTH);
+  const olVisible =
+    document.body.classList.contains('has-doc') &&
+    !document.body.classList.contains('outline-off') &&
+    window.innerWidth > 920;
+  const olW = olVisible ? parseInt(getComputedStyle(document.documentElement).getPropertyValue('--olw'), 10) || DEFAULT_OUTLINE_WIDTH : 0;
+  const maxW = Math.max(220, Math.min(520, window.innerWidth - olW - 260));
+  return Math.max(180, Math.min(maxW, n));
+}
+
+function clampOutlineWidth(w) {
+  const n = Math.round(Number(w) || DEFAULT_OUTLINE_WIDTH);
+  const sbVisible = !document.body.classList.contains('sb-off');
+  const sbW = sbVisible ? parseInt(getComputedStyle(document.documentElement).getPropertyValue('--sbw'), 10) || DEFAULT_SIDEBAR_WIDTH : 0;
+  const maxW = Math.max(200, Math.min(480, window.innerWidth - sbW - 260));
+  return Math.max(160, Math.min(maxW, n));
+}
+
+function applySidebarWidth(px, skipSave = false) {
+  const clamped = clampSidebarWidth(px);
+  document.documentElement.style.setProperty('--sbw', `${clamped}px`);
+  state.prefs.sidebar_width = clamped;
+  if (!skipSave) persistPrefs();
+  return clamped;
+}
+
+function applyOutlineWidth(px, skipSave = false) {
+  const clamped = clampOutlineWidth(px);
+  document.documentElement.style.setProperty('--olw', `${clamped}px`);
+  state.prefs.outline_width = clamped;
+  if (!skipSave) persistPrefs();
+  return clamped;
+}
+
+function wirePaneResizer(handle, { onStart, onMove, onReset, onEnd }) {
+  if (!handle) return;
+  handle.addEventListener('dblclick', (e) => {
+    e.preventDefault();
+    onReset();
+  });
+  handle.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    handle.classList.add('dragging');
+    document.body.classList.add('is-col-resizing');
+    const startState = onStart(e);
+
+    const handleMove = (ev) => onMove(ev, startState);
+    const handleUp = () => {
+      handle.classList.remove('dragging');
+      document.body.classList.remove('is-col-resizing');
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+      window.removeEventListener('blur', handleUp);
+      onEnd();
+    };
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
+    window.addEventListener('blur', handleUp);
+  });
+}
+
+function wireColumnResizers() {
+  wirePaneResizer($('#sbResizer'), {
+    onStart: (e) => ({
+      startX: e.clientX,
+      startW: $('#sidebar')?.getBoundingClientRect().width || DEFAULT_SIDEBAR_WIDTH,
+    }),
+    onMove: (ev, s) => {
+      applySidebarWidth(s.startW + (ev.clientX - s.startX), true);
+    },
+    onReset: () => applySidebarWidth(DEFAULT_SIDEBAR_WIDTH),
+    onEnd: () => persistPrefs(),
+  });
+
+  wirePaneResizer($('#olResizer'), {
+    onStart: (e) => ({
+      startX: e.clientX,
+      startW: $('#outline')?.getBoundingClientRect().width || DEFAULT_OUTLINE_WIDTH,
+    }),
+    onMove: (ev, s) => {
+      applyOutlineWidth(s.startW + (s.startX - ev.clientX), true);
+    },
+    onReset: () => applyOutlineWidth(DEFAULT_OUTLINE_WIDTH),
+    onEnd: () => persistPrefs(),
+  });
+}
+
 function updateSaveButton() {
   const btn = $('#saveBtn');
   if (!btn) return;
@@ -185,7 +277,7 @@ function showWelcome(msg = '') {
   richCtrl.destroy();
   document.body.classList.remove('has-doc');
   resetWorkspaceState();
-  updateFolderInfo(state);
+  updateSidebarFooter(state);
   renderSidebar(state);
   $('#outlineNav').innerHTML = '';
   $('#crumbDir').hidden = true;
@@ -196,34 +288,70 @@ function showWelcome(msg = '') {
   $('#backTop').classList.remove('show');
   updateSaveButton();
 
-  const recents = state.prefs.recent_workspaces || [];
+  const recents = (state.prefs.recent_workspaces || []).slice(0, 6);
   const recentHtml = recents.length
-    ? `<div class="w-sec">最近打开</div><div class="recent-list">` +
+    ? '<div class="w-section">' +
+      '<div class="w-sec-head">最近工作区</div>' +
+      '<div class="recent-list">' +
       recents
         .map(
           (r) =>
-            `<button class="recent-item" type="button" data-recent-path="${esc(r.path)}">` +
-            `<span class="recent-name">📁 ${esc(r.name)}</span>` +
+            `<button class="recent-item" type="button" data-recent-path="${esc(r.path)}" title="${esc(r.path)}">` +
+            '<span class="recent-ico" aria-hidden="true">' +
+            '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 4.2A1.2 1.2 0 013 3h3l1.3 1.5H13A1.2 1.2 0 0114.2 5.7v6.1A1.2 1.2 0 0113 13H3a1.2 1.2 0 01-1.2-1.2V4.2z"/></svg>' +
+            '</span>' +
+            `<span class="recent-name">${esc(r.name)}</span>` +
             `<span class="recent-path">${esc(r.path)}</span>` +
-            `</button>`
+            '<span class="recent-arrow" aria-hidden="true">→</span>' +
+            '</button>'
         )
         .join('') +
-      '</div>'
+      '</div></div>'
     : '';
 
-  const modKey = isMac ? 'Cmd' : 'Ctrl';
+  const mod = isMac ? '⌘' : 'Ctrl+';
+  const kbd = (key) => `<span class="kbd">${mod}${key}</span>`;
+
   $('#content').innerHTML =
-    '<div class="welcome"><div class="w-card">' +
-    (msg ? `<div class="w-warn">${esc(msg)}</div>` : '') +
-    '<h1>📄 Spec 阅读器</h1>' +
-    '<p>加载本地目录的 Markdown 研发文档，支持预览、编辑、分屏实时预览与独立 HTML 导出。</p>' +
-    '<div class="w-sec">方式一 · 选择文件夹</div>' +
-    `<p><button class="btn primary" id="wPick" type="button">选择文件夹…</button>　快捷键 <span class="kbd">${modKey}+O</span></p>` +
-    '<div class="w-sec">方式二 · 拖拽</div>' +
-    '<p>把文件夹或 .md 文件直接拖到窗口任意位置。</p>' +
+    '<div class="welcome-wrap"><div class="welcome">' +
+    (msg
+      ? `<div class="w-warn"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6.2"/><path d="M8 5v3.4M8 11.1h.01"/></svg><span>${esc(msg)}</span></div>`
+      : '') +
+    '<div class="w-hero">' +
+    '<div class="w-logo" aria-hidden="true">' +
+    '<svg viewBox="0 0 28 28" width="26" height="26" fill="none">' +
+    '<rect x="4" y="3" width="20" height="22" rx="4" stroke="currentColor" stroke-width="1.7"/>' +
+    '<path d="M9 9.5h10M9 14h10M9 18.5h6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>' +
+    '</svg>' +
+    '</div>' +
+    '<div class="w-hero-text">' +
+    '<h1>Spec 阅读器</h1>' +
+    '<p class="w-sub">本地 Markdown 与 Mermaid 研发文档工作区 · 支持所见即所得编辑、源码分屏与独立导出</p>' +
+    '</div>' +
+    '</div>' +
+    '<div class="w-actions">' +
+    '<button class="w-action-primary" id="wPick" type="button">' +
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 4.2A1.2 1.2 0 013 3h2.8l1.2 1.4H13a1.2 1.2 0 011.2 1.2v6.2A1.2 1.2 0 0113 13H3a1.2 1.2 0 01-1.2-1.2V4.2z"/><path d="M8 6.8v3.6M6.2 8.6h3.6"/></svg>' +
+    '<span>打开文件夹</span>' +
+    kbd('O') +
+    '</button>' +
+    '<div class="w-drop-hint">' +
+    '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10V3.5M5.5 6L8 3.5 10.5 6"/><path d="M2.5 10.5v2a1 1 0 001 1h9a1 1 0 001-1v-2"/></svg>' +
+    '<span>拖拽文件夹或 .md 文件到窗口即可打开</span>' +
+    '</div>' +
+    '</div>' +
     recentHtml +
-    '<div class="w-sec">常用操作</div>' +
-    `<p class="muted">预览 / 编辑 / 分屏视图（${modKey}+\\）· 跨文档全文检索（${modKey}+F 或 /）· 保存修改（${modKey}+S）· 导出 HTML（${modKey}+E）· ↑/↓ 切换文件 · 收起侧栏（${modKey}+B）。</p>` +
+    '<div class="w-section">' +
+    '<div class="w-sec-head">快捷键</div>' +
+    '<div class="w-shortcuts">' +
+    `<div class="w-sc"><span>切换预览 / 编辑 / 分屏</span>${kbd('\\')}</div>` +
+    `<div class="w-sc"><span>跨文档全文检索</span><span class="w-sc-keys">${kbd('F')}<span class="w-or">/</span><span class="kbd">/</span></span></div>` +
+    `<div class="w-sc"><span>保存文档修改</span>${kbd('S')}</div>` +
+    `<div class="w-sc"><span>导出独立 HTML</span>${kbd('E')}</div>` +
+    `<div class="w-sc"><span>打印 / 存为 PDF</span>${kbd('P')}</div>` +
+    `<div class="w-sc"><span>收起 / 展开侧边栏</span>${kbd('B')}</div>` +
+    '</div>' +
+    '</div>' +
     '</div></div>';
 }
 
@@ -529,7 +657,8 @@ async function showSplit(entry, anchor = '') {
 function openFile(relPath, anchor = '') {
   const entry = byPath(relPath);
   if (!entry) return;
-  if (expandAncestors(relPath)) {
+  if (expandAncestors(relPath) || state.workspaceCollapsed) {
+    state.workspaceCollapsed = false;
     renderSidebar(state);
   }
   if (anchor) {
@@ -610,9 +739,17 @@ async function loadWorkspacePath(path) {
     state.docCache.clear();
     state.drafts.clear();
     state.collapsedDirs.clear();
+    state.workspaceCollapsed = false;
     updateSaveButton();
 
-    updateFolderInfo(state);
+    const recents = Array.isArray(state.prefs.recent_workspaces)
+      ? state.prefs.recent_workspaces
+      : (state.prefs.recent_workspaces = []);
+    if (!recents.some((w) => w.path === snap.root_path)) {
+      recents.unshift({ path: snap.root_path, name: snap.root_name });
+    }
+
+    updateSidebarFooter(state);
     renderSidebar(state);
 
     getPreferences()
@@ -771,33 +908,17 @@ function toggleSidebar() {
 }
 
 function wireEvents() {
-  $('#newWinBtn').addEventListener('click', () => {
-    openNewWindow().catch((err) => toast('打开新窗口失败：' + formatError(err)));
+  wireColumnResizers();
+  initContextMenu({
+    getState: () => state,
+    getRichController: () => richCtrl,
+  });
+
+  $('#openFolderBtn').addEventListener('click', () => {
+    triggerPickDirectory();
   });
 
   $('#toggleSbBtn').addEventListener('click', toggleSidebar);
-
-  $('#wsBtn').addEventListener('click', (e) => {
-    e.stopPropagation();
-    const pop = $('#wsPop');
-    renderWorkspacePopover(state, isMac);
-    pop.hidden = !pop.hidden;
-    $('#morePop').hidden = true;
-  });
-  $('#wsPop').addEventListener('click', (e) => {
-    e.stopPropagation();
-    const act = e.target.closest('[data-ws-action="pick"]');
-    if (act) {
-      $('#wsPop').hidden = true;
-      triggerPickDirectory();
-      return;
-    }
-    const recent = e.target.closest('[data-recent-path]');
-    if (recent) {
-      $('#wsPop').hidden = true;
-      loadWorkspacePath(recent.getAttribute('data-recent-path'));
-    }
-  });
 
   $('#fileFilter').addEventListener('input', () => renderSidebar(state));
 
@@ -890,7 +1011,6 @@ function wireEvents() {
     e.stopPropagation();
     const p = $('#morePop');
     p.hidden = !p.hidden;
-    $('#wsPop').hidden = true;
   });
   $('#morePop').addEventListener('click', (e) => e.stopPropagation());
   $$('#morePop .w-presets button').forEach((b) => {
@@ -900,9 +1020,6 @@ function wireEvents() {
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#morePop') && !e.target.closest('#moreBtn')) {
       $('#morePop').hidden = true;
-    }
-    if (!e.target.closest('#wsPop') && !e.target.closest('#wsBtn')) {
-      $('#wsPop').hidden = true;
     }
   });
 
@@ -920,7 +1037,39 @@ function wireEvents() {
     scroller.scrollTo({ top: 0, behavior: 'smooth' });
   });
 
-  $('#fileList').addEventListener('click', (e) => {
+  $('#fileList').addEventListener('click', async (e) => {
+    const rmBtn = e.target.closest('[data-ws-remove]');
+    if (rmBtn) {
+      e.stopPropagation();
+      const rmPath = rmBtn.getAttribute('data-ws-remove');
+      if (!rmPath) return;
+      try {
+        state.prefs = await removeRecentWorkspace(rmPath);
+      } catch (err) {
+        toast('移除工作区失败：' + formatError(err));
+        return;
+      }
+      if (rmPath === state.rootPath) {
+        showWelcome();
+      } else {
+        renderSidebar(state);
+      }
+      return;
+    }
+
+    const wsRoot = e.target.closest('.ws-root');
+    if (wsRoot) {
+      const wsPath = wsRoot.getAttribute('data-ws-path');
+      if (!wsPath) return;
+      if (wsPath === state.rootPath) {
+        state.workspaceCollapsed = !state.workspaceCollapsed;
+        renderSidebar(state);
+      } else {
+        loadWorkspacePath(wsPath);
+      }
+      return;
+    }
+
     const dir = e.target.closest('.tree-dir');
     if (dir) {
       const dirPath = dir.getAttribute('data-dir');
@@ -988,11 +1137,6 @@ function wireEvents() {
 
   document.addEventListener('keydown', (e) => {
     const mod = isMac ? e.metaKey : e.ctrlKey;
-    if (mod && e.key.toLowerCase() === 'n') {
-      e.preventDefault();
-      openNewWindow().catch((err) => toast('打开新窗口失败：' + formatError(err)));
-      return;
-    }
     if (mod && e.key.toLowerCase() === 'o') {
       e.preventDefault();
       triggerPickDirectory();
@@ -1076,7 +1220,7 @@ function wireEvents() {
       for (const k of Array.from(state.docCache.keys())) {
         if (!validSet.has(k)) state.docCache.delete(k);
       }
-      updateFolderInfo(state);
+      updateSidebarFooter(state);
       renderSidebar(state);
 
       if (state.currentPath && !validSet.has(state.currentPath)) {
@@ -1167,6 +1311,8 @@ async function init() {
   const outlineOff = state.prefs.outline_visible === false;
   document.body.classList.toggle('outline-off', outlineOff);
   $('#outlineBtn').classList.toggle('on', !outlineOff);
+  applySidebarWidth(state.prefs.sidebar_width || DEFAULT_SIDEBAR_WIDTH, true);
+  applyOutlineWidth(state.prefs.outline_width || DEFAULT_OUTLINE_WIDTH, true);
   applyDocWidth(state.prefs.doc_width || '980', true);
 
   if (typeof window.marked === 'undefined') {

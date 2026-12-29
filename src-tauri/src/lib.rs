@@ -167,6 +167,14 @@ fn save_preferences(
     config.save(prefs)
 }
 
+#[tauri::command]
+fn remove_recent_workspace(
+    config: State<'_, ConfigStore>,
+    path: String,
+) -> Result<UserPreferences, AppError> {
+    config.remove_recent_workspace(&path)
+}
+
 fn create_viewer_window(app: &AppHandle, path: Option<String>) -> Result<String, AppError> {
     let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
     let label = format!("win-{id}");
@@ -365,7 +373,8 @@ pub fn run() {
             export_html,
             print_doc,
             get_preferences,
-            save_preferences
+            save_preferences,
+            remove_recent_workspace
         ])
         .build(tauri::generate_context!())
         .expect("error while building spec-viewer");

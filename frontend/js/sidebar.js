@@ -78,25 +78,83 @@ function renderTreeNode(node, depth, state, forceExpand) {
   return html;
 }
 
+function getWorkspaceEntries(state) {
+  const list = Array.isArray(state.prefs?.recent_workspaces)
+    ? state.prefs.recent_workspaces.slice()
+    : [];
+  if (state.rootPath && !list.some((w) => w.path === state.rootPath)) {
+    const fallbackName = state.rootPath.split(/[/\\]/).filter(Boolean).pop() || state.rootPath;
+    list.unshift({
+      path: state.rootPath,
+      name: state.rootName || fallbackName,
+    });
+  }
+  return list;
+}
+
 export function renderSidebar(state) {
   const q = ($('#fileFilter')?.value || '').trim().toLowerCase();
-  const list = state.files.filter(
-    (f) => !q || f.name.toLowerCase().includes(q) || f.rel_path.toLowerCase().includes(q)
-  );
   const el = $('#fileList');
-  if (!state.files.length) {
-    el.innerHTML = '<div class="empty">尚未打开文件夹</div>';
-    updateSidebarFooter(state);
-    return;
-  }
-  if (!list.length) {
-    el.innerHTML = '<div class="empty">无匹配文件</div>';
+  const workspaces = getWorkspaceEntries(state);
+
+  if (!workspaces.length) {
+    el.innerHTML = '<div class="empty">尚未打开文件夹<br>点击右上角添加工作区</div>';
     updateSidebarFooter(state);
     return;
   }
 
-  const tree = buildFileTree(list);
-  el.innerHTML = renderTreeNode(tree, 0, state, !!q);
+  let html = '';
+  for (const ws of workspaces) {
+    const isActive = ws.path === state.rootPath;
+    if (isActive) {
+      const filteredFiles = state.files.filter(
+        (f) => !q || f.name.toLowerCase().includes(q) || f.rel_path.toLowerCase().includes(q)
+      );
+      const nameMatches = !q || (ws.name || '').toLowerCase().includes(q);
+      if (q && !filteredFiles.length && !nameMatches) continue;
+
+      const isExpanded = q ? filteredFiles.length > 0 : !state.workspaceCollapsed;
+      const dirtyDot =
+        state.drafts && state.drafts.size > 0
+          ? '<span class="f-dirty" title="包含未保存修改">●</span>'
+          : '';
+      const countBadge =
+        !isExpanded && state.files.length
+          ? `<span class="dir-count">${state.files.length}</span>`
+          : '';
+
+      html +=
+        `<div class="ws-root active${isExpanded ? ' open' : ''}" data-ws-path="${esc(ws.path)}" title="${esc(ws.path)}">` +
+        CHEVRON_SVG +
+        FOLDER_SVG +
+        `<span class="ws-root-name">${dirtyDot}${esc(ws.name)}</span>` +
+        countBadge +
+        `<button class="ws-remove" type="button" data-ws-remove="${esc(ws.path)}" title="从工作区列表移除" aria-label="移除工作区">×</button>` +
+        `</div>`;
+
+      if (isExpanded) {
+        if (filteredFiles.length) {
+          const tree = buildFileTree(filteredFiles);
+          html += renderTreeNode(tree, 1, state, !!q);
+        } else if (!state.files.length) {
+          html += '<div class="empty" style="padding:4px 8px 6px 26px">目录内暂无 .md 文件</div>';
+        }
+      }
+    } else {
+      const nameMatches = !q || (ws.name || '').toLowerCase().includes(q) || ws.path.toLowerCase().includes(q);
+      if (!nameMatches) continue;
+
+      html +=
+        `<div class="ws-root" data-ws-path="${esc(ws.path)}" title="${esc(ws.path)}">` +
+        CHEVRON_SVG +
+        FOLDER_SVG +
+        `<span class="ws-root-name">${esc(ws.name)}</span>` +
+        `<button class="ws-remove" type="button" data-ws-remove="${esc(ws.path)}" title="从工作区列表移除" aria-label="移除工作区">×</button>` +
+        `</div>`;
+    }
+  }
+
+  el.innerHTML = html || '<div class="empty">无匹配工作区或文件</div>';
   updateSidebarFooter(state);
 }
 
@@ -144,6 +202,9 @@ export function updateSidebarDirtyDot(state, relPath) {
     setDirtyDotOnLabel(dirEl.querySelector('.dir-name'), dirDirty, '包含未保存修改');
   }
 
+  const activeWsLabel = listEl.querySelector('.ws-root.active .ws-root-name');
+  setDirtyDotOnLabel(activeWsLabel, dirtyPaths.length > 0, '包含未保存修改');
+
   updateSidebarFooter(state);
 }
 
@@ -151,46 +212,10 @@ export function updateSidebarFooter(state) {
   const countEl = $('#sbCount');
   const statusEl = $('#sbStatus');
   if (countEl) {
-    countEl.textContent = state.rootPath ? `${state.files.length} 篇文档` : '未打开目录';
+    countEl.textContent = state.rootPath ? `${state.files.length} 篇文档` : '点击工作区切换';
   }
   if (statusEl) {
     const dirtyCount = state.drafts ? state.drafts.size : 0;
     statusEl.textContent = dirtyCount > 0 ? `${dirtyCount} 篇未保存` : '手动保存生效';
   }
-}
-
-export function updateFolderInfo(state) {
-  const wsName = $('#wsName');
-  const wsBtn = $('#wsBtn');
-  if (wsName) {
-    wsName.textContent = state.rootName || '选择工作区…';
-  }
-  if (wsBtn) {
-    wsBtn.title = state.rootPath || '切换工作区目录';
-  }
-  updateSidebarFooter(state);
-}
-
-export function renderWorkspacePopover(state, isMac) {
-  const pop = $('#wsPop');
-  if (!pop) return;
-  const kbd = isMac ? '⌘O' : 'Ctrl+O';
-  const recents = (state.prefs?.recent_workspaces || []).filter((r) => r.path !== state.rootPath);
-
-  let html =
-    `<button class="ws-pop-item" type="button" data-ws-action="pick">` +
-    `<span class="ws-p-name">📂 打开文件夹…</span><span class="kbd">${kbd}</span></button>`;
-
-  if (recents.length) {
-    html += '<div class="ws-pop-sep"></div><div class="ws-pop-sec">最近打开</div>';
-    html += recents
-      .slice(0, 6)
-      .map(
-        (r) =>
-          `<button class="ws-pop-item" type="button" data-recent-path="${esc(r.path)}" title="${esc(r.path)}">` +
-          `<span class="ws-p-name">📁 ${esc(r.name)}</span></button>`
-      )
-      .join('');
-  }
-  pop.innerHTML = html;
 }
