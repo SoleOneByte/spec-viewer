@@ -23,6 +23,26 @@ export async function pickDirectory() {
   return Array.isArray(selected) ? selected[0] || null : selected;
 }
 
+export async function pickImageFile(defaultPath = null) {
+  const tauri = getTauri();
+  if (!tauri?.dialog?.open) {
+    throw new Error('系统文件选择插件未就绪');
+  }
+  const selected = await tauri.dialog.open({
+    directory: false,
+    multiple: false,
+    defaultPath: defaultPath || undefined,
+    title: '选择图片文件（建议位于当前工作区内）',
+    filters: [
+      {
+        name: '图片',
+        extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico'],
+      },
+    ],
+  });
+  return Array.isArray(selected) ? selected[0] || null : selected;
+}
+
 export async function pickSaveHtmlPath(defaultPath) {
   const tauri = getTauri();
   if (!tauri?.dialog?.save) {
@@ -61,6 +81,10 @@ export async function readDoc(relPath) {
   return invokeCmd('read_doc', { relPath });
 }
 
+export async function saveDoc(relPath, text) {
+  return invokeCmd('save_doc', { relPath, text });
+}
+
 export async function searchDocs(query) {
   return invokeCmd('search_docs', { query });
 }
@@ -95,6 +119,10 @@ export async function readAssetDataUrl(relPath) {
 
 export async function exportHtml(targetPath, htmlContent) {
   return invokeCmd('export_html', { targetPath, htmlContent });
+}
+
+export async function printDoc() {
+  return invokeCmd('print_doc');
 }
 
 export function getWindowLabel() {

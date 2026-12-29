@@ -106,6 +106,45 @@ impl WorkspaceRegistry {
         })
     }
 
+    pub fn save_doc(
+        &self,
+        window_label: &str,
+        rel_path: &str,
+        text: &str,
+    ) -> Result<DocContent, AppError> {
+        let canonical_root = self.canonical_root(window_label)?;
+        let target = resolve_safe_path(&canonical_root, rel_path)?;
+        if !target.is_file() || !is_markdown_file(&target) {
+            return Err(AppError::InvalidPath(format!(
+                "仅允许保存工作区内的 Markdown 文件: {rel_path}"
+            )));
+        }
+
+        fs::write(&target, text.as_bytes())?;
+        let meta = fs::metadata(&target)?;
+        let size = meta.len();
+        let modified_ms = modified_millis(&meta);
+        let normalized = normalize_rel_input(rel_path)?;
+
+        {
+            let mut guard = self.workspaces.write().expect("workspace lock poisoned");
+            if let Some(ws) = guard.get_mut(window_label) {
+                if let Some(entry) = ws.files.iter_mut().find(|f| f.rel_path == normalized) {
+                    entry.size = size;
+                    entry.modified_ms = modified_ms;
+                }
+            }
+        }
+
+        Ok(DocContent {
+            rel_path: normalized,
+            text: text.to_string(),
+            size,
+            modified_ms,
+            lossy_utf8: false,
+        })
+    }
+
     pub fn snapshot_for_search(&self, window_label: &str) -> Result<(PathBuf, Vec<DocEntry>), AppError> {
         let guard = self.workspaces.read().expect("workspace lock poisoned");
         let ws = guard.get(window_label).ok_or(AppError::WorkspaceNotOpen)?;
@@ -454,6 +493,25 @@ mod tests {
         assert!(diff.tree_changed);
         assert!(diff.added_paths.contains("b.md"));
         assert!(diff.modified_paths.contains("a.md"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn saves_markdown_doc_safely_and_rejects_invalid_targets() {
+        let root = make_temp_dir("save");
+        fs::write(root.join("doc.md"), "# Old").unwrap();
+        fs::write(root.join("note.txt"), "plain").unwrap();
+
+        let reg = WorkspaceRegistry::default();
+        reg.open("main", &root).unwrap();
+
+        let saved = reg.save_doc("main", "doc.md", "# New Content").unwrap();
+        assert_eq!(saved.text, "# New Content");
+        assert_eq!(reg.read_doc("main", "doc.md").unwrap().text, "# New Content");
+
+        assert!(reg.save_doc("main", "../outside.md", "bad").is_err());
+        assert!(reg.save_doc("main", "note.txt", "bad").is_err());
 
         let _ = fs::remove_dir_all(&root);
     }

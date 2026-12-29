@@ -208,20 +208,46 @@ export function chip(text) {
   return `<span class="chip">${esc(text)}</span>`;
 }
 
-export function updateDocHeader(entry, text, art) {
-  $('#docTitle').textContent = entry.name.replace(/\.(md|markdown)$/i, '');
-  const heads = art ? $$('h1,h2,h3,h4,h5,h6', art).length : (text.match(/^\s{0,3}#{1,6}\s/gm) || []).length;
+export function updateDocHeader(entry, text, art, rootName = '') {
+  const dirLabel = entry.dir || rootName;
+  const crumbDir = $('#crumbDir');
+  const crumbSep = $('#crumbSep');
+  if (crumbDir && crumbSep) {
+    if (dirLabel) {
+      crumbDir.textContent = dirLabel;
+      crumbDir.hidden = false;
+      crumbSep.hidden = false;
+    } else {
+      crumbDir.hidden = true;
+      crumbSep.hidden = true;
+    }
+  }
+
+  $('#docTitle').textContent = entry.name;
+
+  const heads = art
+    ? $$('h1,h2,h3,h4,h5,h6', art).length
+    : (text.match(/^\s{0,3}#{1,6}\s/gm) || []).length;
   const tables = art ? $$('table', art).length : 0;
   const codes = art ? $$('pre', art).filter((p) => !isMermaidPre(p)).length : 0;
   const mmds = (text.match(/```\s*mermaid/g) || []).length;
   const chars = text.replace(/\s/g, '').length;
 
-  const bits = [chip(fmtSize(entry.size)), `${heads} 个标题`, `${tables} 个表格`, `${codes} 个代码块`];
-  if (mmds) bits.push(`${mmds} 张流程图`);
-  bits.push(`${chars} 字符`);
-  if (entry.modified_ms) bits.splice(1, 0, '更新 ' + fmtTime(entry.modified_ms));
+  const grid = $('#docMetaGrid');
+  if (grid) {
+    const cells = [
+      { v: fmtSize(entry.size), k: '文件大小' },
+      { v: `${heads} 个`, k: '章节标题' },
+      { v: `${tables} 个`, k: '数据表格' },
+      { v: `${chars}`, k: mmds ? `字符 · ${mmds} 张流程图` : `字符 · ${codes} 段代码` },
+    ];
+    grid.innerHTML = cells
+      .map((c) => `<div class="meta-cell"><b>${esc(c.v)}</b><span>${esc(c.k)}</span></div>`)
+      .join('');
+  }
 
-  $('#docMeta').innerHTML = bits
-    .map((x) => (typeof x === 'string' && x.startsWith('<span') ? x : chip(x)))
-    .join('');
+  const upd = $('#docMetaUpdated');
+  if (upd) {
+    upd.textContent = entry.modified_ms ? `最近更新：${fmtTime(entry.modified_ms)}` : '';
+  }
 }

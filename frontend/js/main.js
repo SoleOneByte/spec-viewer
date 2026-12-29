@@ -1,5 +1,5 @@
 import { $, $$, esc, resolveRelPath, toast } from './utils.js';
-import { byPath, resetWorkspaceState, state } from './state.js';
+import { byPath, expandAncestors, resetWorkspaceState, state } from './state.js';
 import {
   exportHtml,
   formatError,
@@ -10,8 +10,10 @@ import {
   openWorkspace,
   pickDirectory,
   pickSaveHtmlPath,
+  printDoc,
   readAssetDataUrl,
   readDoc,
+  saveDoc,
   savePreferences,
   subscribeFileDrop,
   subscribeWorkspaceEvents,
@@ -27,11 +29,69 @@ import {
   wrapTables,
 } from './renderer.js';
 import { renderMermaidBlocks, rerenderMermaidTheme } from './mermaid-runner.js';
-import { buildOutline, scrollToAnchor, updateSpy } from './outline.js';
-import { renderSidebar, updateFolderInfo } from './sidebar.js';
-import { runSearch } from './search.js';
+import { buildOutline, clearOutlineLock, scrollToAnchor, updateSpy } from './outline.js';
+import { renderSidebar, renderWorkspacePopover, updateFolderInfo } from './sidebar.js';
+import { closeSearchModal, openSearchModal, runSearch } from './search.js';
+import { RichMarkdownController } from './rich-editor.js';
 
 const isMac = navigator.platform.toUpperCase().includes('MAC');
+
+function handleLinkNavigation(href) {
+  if (!href) return;
+  if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) {
+    openExternalUrl(href).catch((err) => toast('打开链接失败：' + formatError(err)));
+    return;
+  }
+
+  if (/^#[^#]/.test(href)) {
+    let targetId = href.slice(1);
+    try { targetId = decodeURIComponent(targetId); } catch {}
+    scrollToAnchor(targetId);
+    return;
+  }
+
+  const [rawFilePart, rawHashPart = ''] = href.split('#');
+  if (/\.(md|markdown)$/i.test(rawFilePart)) {
+    let filePart = rawFilePart;
+    try { filePart = decodeURIComponent(filePart); } catch {}
+    let hashPart = rawHashPart;
+    try { hashPart = decodeURIComponent(hashPart); } catch {}
+
+    const resolved = resolveRelPath(state.currentPath, filePart);
+    let target = resolved ? byPath(resolved) : null;
+    if (!target) {
+      const base = filePart.split('/').pop();
+      target = state.files.find((x) => x.name === base) || null;
+    }
+
+    if (target) {
+      openFile(target.rel_path, hashPart);
+    } else {
+      toast('当前工作区未找到该文档：' + filePart);
+    }
+  }
+}
+
+const richCtrl = new RichMarkdownController({
+  getWorkspaceContext: () => ({
+    rootPath: state.rootPath,
+    currentPath: state.currentPath,
+  }),
+  onDirtyChange: (nextMd, isDirty) => {
+    if (!state.currentPath) return;
+    if (isDirty) state.drafts.set(state.currentPath, nextMd);
+    else state.drafts.delete(state.currentPath);
+    updateSaveButton();
+    renderSidebar(state);
+  },
+  onHeadingsChange: (art, mdText) => {
+    buildOutline();
+    updateSpy();
+    const entry = byPath(state.currentPath);
+    if (entry) updateDocHeader(entry, mdText, art, state.rootName);
+  },
+  onNavigateLink: handleLinkNavigation,
+});
 
 function effectiveTheme(prefTheme) {
   if (prefTheme === 'dark' || prefTheme === 'light') return prefTheme;
@@ -64,7 +124,7 @@ function applyDocWidth(v, skipSave = false) {
     persistPrefs();
   }
 
-  $$('#widthPop .w-presets button').forEach((b) => {
+  $$('#morePop .w-presets button').forEach((b) => {
     b.classList.toggle('on', b.getAttribute('data-w') === s);
   });
 
@@ -73,20 +133,57 @@ function applyDocWidth(v, skipSave = false) {
   r.disabled = isFill;
   r.style.opacity = isFill ? '0.4' : '1';
   $('#widthVal').textContent = isFill ? '全宽' : val;
-  updateSpy(state.headings);
+  updateSpy();
+}
+
+function updateSaveButton() {
+  const btn = $('#saveBtn');
+  if (!btn) return;
+  const isDirty = !!state.currentPath && state.drafts.has(state.currentPath);
+  btn.hidden = !isDirty;
+  btn.textContent = isDirty ? '● 未保存 · 点击保存' : '已保存';
 }
 
 function updateSeg() {
   $('#viewRender').classList.toggle('on', state.view === 'render');
-  $('#viewSource').classList.toggle('on', state.view === 'source');
+  $('#viewEdit').classList.toggle('on', state.view === 'edit');
+  $('#viewSplit').classList.toggle('on', state.view === 'split');
+  $('#content').classList.toggle('is-editor-mode', state.view === 'edit' || state.view === 'split');
+  if (state.view === 'edit') {
+    $('#backTop').classList.remove('show');
+  }
+  updateSaveButton();
+}
+
+function getEffectiveText(entry, diskRecord) {
+  if (state.drafts.has(entry.rel_path)) {
+    return state.drafts.get(entry.rel_path);
+  }
+  return diskRecord.text;
+}
+
+function parseToSafeHtml(text) {
+  try {
+    return parseMarkdown(text);
+  } catch (e) {
+    return `<p><em>Markdown 解析失败：${esc(e.message)}</em></p><pre>${esc(text)}</pre>`;
+  }
 }
 
 function showWelcome(msg = '') {
+  richCtrl.destroy();
   document.body.classList.remove('has-doc');
   resetWorkspaceState();
   updateFolderInfo(state);
   renderSidebar(state);
   $('#outlineNav').innerHTML = '';
+  $('#crumbDir').hidden = true;
+  $('#crumbSep').hidden = true;
+  $('#docTitle').textContent = 'Spec 阅读器';
+  $('#morePop').hidden = true;
+  $('#content').classList.remove('is-editor-mode');
+  $('#backTop').classList.remove('show');
+  updateSaveButton();
 
   const recents = state.prefs.recent_workspaces || [];
   const recentHtml = recents.length
@@ -103,18 +200,19 @@ function showWelcome(msg = '') {
       '</div>'
     : '';
 
+  const modKey = isMac ? 'Cmd' : 'Ctrl';
   $('#content').innerHTML =
     '<div class="welcome"><div class="w-card">' +
     (msg ? `<div class="w-warn">${esc(msg)}</div>` : '') +
     '<h1>📄 Spec 阅读器</h1>' +
-    '<p>加载本地目录的 Markdown 研发文档，左侧为文件目录，点击即在右侧渲染阅读。<b>完全只读，不会修改任何 .md 原文件。</b></p>' +
+    '<p>加载本地目录的 Markdown 研发文档，支持预览、编辑、分屏实时预览与独立 HTML 导出。</p>' +
     '<div class="w-sec">方式一 · 选择文件夹</div>' +
-    `<p><button class="btn primary" id="wPick" type="button">选择文件夹…</button>　快捷键 <code>${isMac ? 'Cmd' : 'Ctrl'} + O</code></p>` +
+    `<p><button class="btn primary" id="wPick" type="button">选择文件夹…</button>　快捷键 <span class="kbd">${modKey}+O</span></p>` +
     '<div class="w-sec">方式二 · 拖拽</div>' +
     '<p>把文件夹或 .md 文件直接拖到窗口任意位置。</p>' +
     recentHtml +
-    '<div class="w-sec">功能</div>' +
-    '<p class="muted">左侧文件目录 · 右侧大纲导航 · Mermaid 流程图自动渲染成图 · 正文宽度可调（「↔ 宽度」，宽表不挤压）· 顶部全文搜索（回车，跨所有文档）· 渲染/源码视图切换 · 表格一键复制（可直接粘贴到 Excel）· 代码复制 · ↑/↓ 切换文件 · 打印友好。</p>' +
+    '<div class="w-sec">常用操作</div>' +
+    `<p class="muted">预览 / 编辑 / 分屏视图（${modKey}+\\）· 跨文档全文检索（${modKey}+F 或 /）· 保存修改（${modKey}+S）· 导出 HTML（${modKey}+E）· ↑/↓ 切换文件 · 收起侧栏（${modKey}+B）。</p>` +
     '</div></div>';
 }
 
@@ -125,24 +223,55 @@ async function fetchDoc(entry) {
   }
 
   const doc = await readDoc(entry.rel_path);
-  let html = '';
-  try {
-    html = parseMarkdown(doc.text);
-  } catch (e) {
-    html = `<p><em>Markdown 解析失败：${esc(e.message)}</em></p><pre>${esc(doc.text)}</pre>`;
-  }
-
   const record = {
     modified_ms: doc.modified_ms,
     text: doc.text,
-    html,
+    html: parseToSafeHtml(doc.text),
     lossy_utf8: doc.lossy_utf8,
   };
   state.docCache.set(entry.rel_path, record);
   return record;
 }
 
+async function renderArticleInto(container, entry, text, expectedView, anchor = '', restoreScrollTop = null) {
+  const html = parseToSafeHtml(text);
+  container.innerHTML = `<article class="md">${html}</article>`;
+  const art = $('article.md', container);
+  sanitize(art);
+  rewriteLocalImages(art, entry.rel_path);
+  tagHeadings(art);
+  wrapTables(art);
+  await decorCode(art);
+
+  if (state.currentPath !== entry.rel_path || state.view !== expectedView) return;
+
+  buildOutline();
+  updateDocHeader(entry, text, art, state.rootName);
+
+  if (restoreScrollTop != null) {
+    container.scrollTop = restoreScrollTop;
+  } else {
+    container.scrollTop = 0;
+  }
+  if (anchor) {
+    requestAnimationFrame(() => scrollToAnchor(anchor));
+  }
+  updateSpy();
+
+  await renderMermaidBlocks(art);
+  if (state.currentPath === entry.rel_path && state.view === expectedView) {
+    if (anchor) {
+      scrollToAnchor(anchor, null, { instant: true, noFlash: true });
+    } else if (restoreScrollTop != null) {
+      container.scrollTop = restoreScrollTop;
+    }
+    updateDocHeader(entry, text, art, state.rootName);
+    updateSpy();
+  }
+}
+
 async function showDoc(entry, anchor = '', restoreScrollTop = null) {
+  clearOutlineLock();
   state.currentPath = entry.rel_path;
   state.view = 'render';
   updateSeg();
@@ -163,44 +292,100 @@ async function showDoc(entry, anchor = '', restoreScrollTop = null) {
     toast('提示：文件包含非 UTF-8 字节，已按容错模式解码');
   }
 
+  const text = getEffectiveText(entry, record);
+  const isDirty = state.drafts.has(entry.rel_path);
   const c = $('#content');
-  c.innerHTML = `<article class="md">${record.html}</article>`;
-  const art = $('article.md', c);
-  sanitize(art);
-  rewriteLocalImages(art, entry.rel_path);
-  tagHeadings(art);
-  wrapTables(art);
-  await decorCode(art);
 
-  if (state.currentPath !== entry.rel_path || state.view !== 'render') return;
-
-  state.headings = $$('h1,h2,h3,h4,h5,h6', art);
-  buildOutline(state.headings);
-  updateDocHeader(entry, record.text, art);
-
-  if (restoreScrollTop != null) {
-    c.scrollTop = restoreScrollTop;
-  } else {
-    c.scrollTop = 0;
-  }
-  if (anchor) {
-    requestAnimationFrame(() => scrollToAnchor(state.headings, anchor));
-  }
-  updateSpy(state.headings);
-
-  await renderMermaidBlocks(art);
-  if (state.currentPath === entry.rel_path && state.view === 'render') {
+  try {
+    richCtrl.mount(c, entry.rel_path, text, isDirty);
     if (restoreScrollTop != null) {
       c.scrollTop = restoreScrollTop;
+    } else {
+      c.scrollTop = 0;
     }
-    updateDocHeader(entry, record.text, art);
-    updateSpy(state.headings);
+    if (anchor) {
+      requestAnimationFrame(() => scrollToAnchor(anchor));
+    }
+    updateSpy();
+
+    await richCtrl.whenMermaidSettled();
+    if (state.currentPath === entry.rel_path && state.view === 'render') {
+      if (anchor) {
+        scrollToAnchor(anchor, null, { instant: true, noFlash: true });
+      } else if (restoreScrollTop != null) {
+        c.scrollTop = restoreScrollTop;
+      }
+      updateSpy();
+    }
+  } catch (err) {
+    console.warn('rich editor mount fallback', err);
+    richCtrl.destroy();
+    await renderArticleInto(c, entry, text, 'render', anchor, restoreScrollTop);
   }
 }
 
-async function showSource(entry, restoreScrollTop = null) {
+function buildEditorMarkup(text, isDirty) {
+  const lines = text.split('\n').length;
+  const saveKey = isMac ? '⌘S' : 'Ctrl+S';
+  const badge = isDirty
+    ? `<span class="dirty-badge">● 未保存（${saveKey} 保存）</span>`
+    : '<span>Markdown 编辑 · 已同步磁盘</span>';
+  return (
+    `<div class="editor-bar">${badge}<span>${lines} 行</span></div>` +
+    `<textarea class="md-editor" spellcheck="false" placeholder="在此输入 Markdown 内容...">${esc(text)}</textarea>`
+  );
+}
+
+function bindEditorTextarea(container, entry, diskText, onLiveUpdate) {
+  const ta = $('.md-editor', container);
+  if (!ta) return;
+
+  let timer = null;
+
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      ta.value = ta.value.slice(0, start) + '  ' + ta.value.slice(end);
+      ta.selectionStart = ta.selectionEnd = start + 2;
+      ta.dispatchEvent(new Event('input'));
+    }
+  });
+
+  ta.addEventListener('input', () => {
+    const val = ta.value;
+    const isDirty = val !== diskText;
+    if (isDirty) state.drafts.set(entry.rel_path, val);
+    else state.drafts.delete(entry.rel_path);
+
+    updateSaveButton();
+    renderSidebar(state);
+
+    const bar = $('.editor-bar', container);
+    if (bar) {
+      const lines = val.split('\n').length;
+      const saveKey = isMac ? '⌘S' : 'Ctrl+S';
+      const badge = isDirty
+        ? `<span class="dirty-badge">● 未保存（${saveKey} 保存）</span>`
+        : '<span>Markdown 编辑 · 已同步磁盘</span>';
+      bar.innerHTML = `${badge}<span>${lines} 行</span>`;
+    }
+
+    if (onLiveUpdate) {
+      clearTimeout(timer);
+      timer = setTimeout(() => onLiveUpdate(val), 180);
+    } else {
+      updateDocHeader(entry, val, null, state.rootName);
+    }
+  });
+}
+
+async function showEdit(entry) {
+  clearOutlineLock();
+  richCtrl.destroy();
   state.currentPath = entry.rel_path;
-  state.view = 'source';
+  state.view = 'edit';
   updateSeg();
   renderSidebar(state);
   document.body.classList.add('has-doc');
@@ -213,29 +398,158 @@ async function showSource(entry, restoreScrollTop = null) {
     return;
   }
 
-  if (state.currentPath !== entry.rel_path || state.view !== 'source') return;
+  if (state.currentPath !== entry.rel_path || state.view !== 'edit') return;
 
-  const lines = record.text.split('\n');
-  const body = lines
-    .map(
-      (l, i) =>
-        `<div class="src-line"><span class="ln">${i + 1}</span><span class="lc">${esc(l) || '&nbsp;'}</span></div>`
-    )
-    .join('');
+  const text = getEffectiveText(entry, record);
+  const isDirty = state.drafts.has(entry.rel_path);
+  $('#content').innerHTML = `<div class="edit-wrap">${buildEditorMarkup(text, isDirty)}</div>`;
+  $('#outlineNav').innerHTML = '<div class="empty" style="padding:6px 8px">编辑视图无大纲</div>';
+  updateDocHeader(entry, text, null, state.rootName);
 
-  $('#content').innerHTML = `<div class="source">${body}</div>`;
-  state.headings = [];
-  $('#outlineNav').innerHTML = '<div class="empty" style="padding:6px 8px">源码视图无大纲</div>';
-  updateDocHeader(entry, record.text, null);
-  $('#content').scrollTop = restoreScrollTop != null ? restoreScrollTop : 0;
+  bindEditorTextarea($('#content'), entry, record.text, null);
+}
+
+function wireSplitResizer(pane, leftPane) {
+  const resizer = $('.split-resizer', pane);
+  if (!resizer || !leftPane) return;
+
+  const applyRatio = (pct) => {
+    const clamped = Math.min(78, Math.max(22, pct));
+    state.splitRatio = clamped;
+    leftPane.style.flexBasis = clamped + '%';
+  };
+  applyRatio(state.splitRatio);
+
+  resizer.addEventListener('dblclick', () => applyRatio(50));
+
+  resizer.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    resizer.classList.add('dragging');
+    const rect = pane.getBoundingClientRect();
+
+    const onMove = (ev) => {
+      if (rect.width <= 0) return;
+      applyRatio(((ev.clientX - rect.left) / rect.width) * 100);
+    };
+    const onUp = () => {
+      resizer.classList.remove('dragging');
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  });
+}
+
+async function showSplit(entry, anchor = '') {
+  clearOutlineLock();
+  richCtrl.destroy();
+  state.currentPath = entry.rel_path;
+  state.view = 'split';
+  updateSeg();
+  renderSidebar(state);
+  document.body.classList.add('has-doc');
+
+  let record;
+  try {
+    record = await fetchDoc(entry);
+  } catch (err) {
+    toast('读取文件失败：' + formatError(err));
+    return;
+  }
+
+  if (state.currentPath !== entry.rel_path || state.view !== 'split') return;
+
+  const text = getEffectiveText(entry, record);
+  const isDirty = state.drafts.has(entry.rel_path);
+
+  $('#content').innerHTML =
+    '<div class="split-pane">' +
+    `<div class="split-left">${buildEditorMarkup(text, isDirty)}</div>` +
+    '<div class="split-resizer" title="拖动调整分屏宽度（双击重置）"></div>' +
+    '<div class="split-right"></div>' +
+    '</div>';
+
+  const pane = $('.split-pane');
+  const leftPane = $('.split-left');
+  const rightPane = $('.split-right');
+  wireSplitResizer(pane, leftPane);
+
+  let spyTick = false;
+  rightPane.addEventListener(
+    'scroll',
+    () => {
+      $('#backTop').classList.toggle('show', rightPane.scrollTop > 500);
+      if (!spyTick) {
+        spyTick = true;
+        requestAnimationFrame(() => {
+          spyTick = false;
+          updateSpy();
+        });
+      }
+    },
+    { passive: true }
+  );
+
+  await renderArticleInto(rightPane, entry, text, 'split', anchor, null);
+
+  bindEditorTextarea(leftPane, entry, record.text, async (nextText) => {
+    const keepTop = rightPane.scrollTop;
+    await renderArticleInto(rightPane, entry, nextText, 'split', '', keepTop);
+  });
 }
 
 function openFile(relPath, anchor = '') {
   const entry = byPath(relPath);
   if (!entry) return;
-  if (anchor) showDoc(entry, anchor);
-  else if (state.view === 'source') showSource(entry);
+  expandAncestors(relPath);
+  if (anchor) {
+    if (state.view === 'split') showSplit(entry, anchor);
+    else showDoc(entry, anchor);
+    return;
+  }
+  if (state.view === 'edit') showEdit(entry);
+  else if (state.view === 'split') showSplit(entry);
   else showDoc(entry);
+}
+
+async function saveCurrentDoc() {
+  const entry = byPath(state.currentPath);
+  if (!entry) return;
+  const draft = state.drafts.get(entry.rel_path);
+  if (draft == null) {
+    toast('当前文档没有未保存的修改');
+    return;
+  }
+
+  try {
+    const saved = await saveDoc(entry.rel_path, draft);
+    entry.size = saved.size;
+    entry.modified_ms = saved.modified_ms;
+    state.docCache.set(entry.rel_path, {
+      modified_ms: saved.modified_ms,
+      text: saved.text,
+      html: parseToSafeHtml(saved.text),
+      lossy_utf8: false,
+    });
+    state.drafts.delete(entry.rel_path);
+    if (state.view === 'render') {
+      richCtrl.markSaved();
+    }
+    updateSaveButton();
+    renderSidebar(state);
+
+    const bar = $('.editor-bar');
+    if (bar) {
+      const lines = saved.text.split('\n').length;
+      bar.innerHTML = `<span>Markdown 编辑 · 已同步磁盘</span><span>${lines} 行</span>`;
+    }
+    const art = $('article.md');
+    updateDocHeader(entry, saved.text, art, state.rootName);
+    toast('已保存：' + entry.name);
+  } catch (err) {
+    toast('保存失败：' + formatError(err));
+  }
 }
 
 function stepFile(delta) {
@@ -262,11 +576,13 @@ async function loadWorkspacePath(path) {
     state.files = snap.files;
     state.currentPath = null;
     state.docCache.clear();
+    state.drafts.clear();
+    state.collapsedDirs.clear();
+    updateSaveButton();
 
     updateFolderInfo(state);
     renderSidebar(state);
 
-    // Refresh recent list in prefs in background
     getPreferences()
       .then((p) => { state.prefs = p; })
       .catch(() => {});
@@ -306,7 +622,7 @@ function collectExportCss() {
     } catch {}
   }
   parts.push(
-    'body{margin:0;padding:0 16px;font-size:15px;line-height:1.75;color:var(--text);background:var(--bg);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif;}'
+    'body{margin:0;padding:0 16px;font-size:15px;line-height:1.75;color:var(--text);background:var(--canvas);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif;}'
   );
   return parts.join('\n');
 }
@@ -318,7 +634,7 @@ async function exportCurrentDoc() {
     return;
   }
 
-  if (state.view !== 'render') {
+  if (state.view === 'edit') {
     await showDoc(entry);
   }
 
@@ -339,12 +655,23 @@ async function exportCurrentDoc() {
   if (!targetPath) return;
 
   const cloned = art.cloneNode(true);
-  $$('.code-copy, .tbl-copy, .h-anchor', cloned).forEach((el) => el.remove());
+  $$('.code-copy, .tbl-copy, .h-anchor, .code-node-bar, .mermaid-src-editor', cloned).forEach((el) => el.remove());
+  $$('[contenteditable]', cloned).forEach((el) => el.removeAttribute('contenteditable'));
+  if (cloned.firstElementChild?.classList.contains('ProseMirror')) {
+    cloned.innerHTML = cloned.firstElementChild.innerHTML;
+  }
 
-  const localImgs = $$('img[data-rel-path]', cloned);
+  const localImgs = $$('img[data-rel-path], img[data-rel-src]', cloned);
   for (const img of localImgs) {
-    const rel = img.getAttribute('data-rel-path');
+    let rel = img.getAttribute('data-rel-path');
+    if (!rel) {
+      const rawRel = img.getAttribute('data-rel-src') || '';
+      if (!/^(https?:|data:|spec-asset:|\/\/)/i.test(rawRel)) {
+        rel = resolveRelPath(state.currentPath, rawRel.split('#')[0].split('?')[0]);
+      }
+    }
     img.removeAttribute('data-rel-path');
+    img.removeAttribute('data-rel-src');
     if (!rel) continue;
     try {
       const dataUrl = await readAssetDataUrl(rel);
@@ -380,21 +707,99 @@ async function exportCurrentDoc() {
   }
 }
 
+async function printCurrentDoc() {
+  const entry = byPath(state.currentPath);
+  if (!entry) {
+    toast('请先打开一篇文档');
+    return;
+  }
+
+  if (state.view === 'edit') {
+    await showDoc(entry);
+  }
+
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+  try {
+    await printDoc();
+  } catch (err) {
+    toast('调起打印失败：' + formatError(err));
+  }
+}
+
+function toggleSidebar() {
+  const off = document.body.classList.toggle('sb-off');
+  $('#toggleSbBtn').classList.toggle('on', !off);
+}
+
 function wireEvents() {
-  $('#pickBtn').addEventListener('click', triggerPickDirectory);
   $('#newWinBtn').addEventListener('click', () => {
     openNewWindow().catch((err) => toast('打开新窗口失败：' + formatError(err)));
   });
+
+  $('#toggleSbBtn').addEventListener('click', toggleSidebar);
+
+  $('#wsBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const pop = $('#wsPop');
+    renderWorkspacePopover(state, isMac);
+    pop.hidden = !pop.hidden;
+    $('#morePop').hidden = true;
+  });
+  $('#wsPop').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const act = e.target.closest('[data-ws-action="pick"]');
+    if (act) {
+      $('#wsPop').hidden = true;
+      triggerPickDirectory();
+      return;
+    }
+    const recent = e.target.closest('[data-recent-path]');
+    if (recent) {
+      $('#wsPop').hidden = true;
+      loadWorkspacePath(recent.getAttribute('data-recent-path'));
+    }
+  });
+
   $('#fileFilter').addEventListener('input', () => renderSidebar(state));
+
+  $('#openSearchBtn').addEventListener('click', () => {
+    if (!state.rootPath) {
+      toast('请先打开一个 Markdown 文件夹');
+      return;
+    }
+    openSearchModal(state);
+  });
 
   $('#searchInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       runSearch(state, e.target.value);
-      e.target.blur();
     } else if (e.key === 'Escape') {
-      e.target.value = '';
-      const f = byPath(state.currentPath);
-      if (f) openFile(f.rel_path);
+      e.preventDefault();
+      e.stopPropagation();
+      closeSearchModal();
+      e.target.blur();
+    }
+  });
+
+  $('#searchModal').addEventListener('click', (e) => {
+    if (e.target === $('#searchModal')) {
+      closeSearchModal();
+      return;
+    }
+    const spFile = e.target.closest('.sp-file');
+    if (spFile) {
+      closeSearchModal();
+      openFile(spFile.getAttribute('data-file'));
+      return;
+    }
+    const spItem = e.target.closest('.sp-item');
+    if (spItem) {
+      closeSearchModal();
+      openFile(
+        spItem.getAttribute('data-file'),
+        spItem.getAttribute('data-heading') || ''
+      );
     }
   });
 
@@ -406,7 +811,9 @@ function wireEvents() {
     persistPrefs();
 
     const art = $('article.md');
-    if (art && state.view === 'render') {
+    if (state.view === 'render') {
+      richCtrl.rerenderMermaid();
+    } else if (art && state.view === 'split') {
       await rerenderMermaidTheme(art);
     }
   });
@@ -418,48 +825,91 @@ function wireEvents() {
     if (f) showDoc(f);
   });
 
-  $('#viewSource').addEventListener('click', () => {
-    state.view = 'source';
+  $('#viewEdit').addEventListener('click', () => {
+    state.view = 'edit';
     updateSeg();
     const f = byPath(state.currentPath);
-    if (f) showSource(f);
+    if (f) showEdit(f);
   });
+
+  $('#viewSplit').addEventListener('click', () => {
+    state.view = 'split';
+    updateSeg();
+    const f = byPath(state.currentPath);
+    if (f) showSplit(f);
+  });
+
+  $('#saveBtn').addEventListener('click', saveCurrentDoc);
 
   $('#outlineBtn').addEventListener('click', () => {
     const off = document.body.classList.toggle('outline-off');
+    $('#outlineBtn').classList.toggle('on', !off);
     state.prefs.outline_visible = !off;
     persistPrefs();
   });
 
-  $('#exportBtn').addEventListener('click', exportCurrentDoc);
-  $('#printBtn').addEventListener('click', () => window.print());
-
-  $('#widthBtn').addEventListener('click', (e) => {
+  $('#moreBtn').addEventListener('click', (e) => {
     e.stopPropagation();
-    const p = $('#widthPop');
+    const p = $('#morePop');
     p.hidden = !p.hidden;
+    $('#wsPop').hidden = true;
   });
-  $('#widthPop').addEventListener('click', (e) => e.stopPropagation());
-  $$('#widthPop .w-presets button').forEach((b) => {
+  $('#morePop').addEventListener('click', (e) => e.stopPropagation());
+  $$('#morePop .w-presets button').forEach((b) => {
     b.addEventListener('click', () => applyDocWidth(b.getAttribute('data-w')));
   });
   $('#widthRange').addEventListener('input', (e) => applyDocWidth(e.target.value));
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('.widthctl')) $('#widthPop').hidden = true;
+    if (!e.target.closest('#morePop') && !e.target.closest('#moreBtn')) {
+      $('#morePop').hidden = true;
+    }
+    if (!e.target.closest('#wsPop') && !e.target.closest('#wsBtn')) {
+      $('#wsPop').hidden = true;
+    }
+  });
+
+  $('#exportBtn').addEventListener('click', () => {
+    $('#morePop').hidden = true;
+    exportCurrentDoc();
+  });
+  $('#printBtn').addEventListener('click', () => {
+    $('#morePop').hidden = true;
+    printCurrentDoc();
   });
 
   $('#backTop').addEventListener('click', () => {
-    $('#content').scrollTo({ top: 0, behavior: 'smooth' });
+    const scroller = $('.split-right') || $('#content');
+    scroller.scrollTo({ top: 0, behavior: 'smooth' });
   });
 
   $('#fileList').addEventListener('click', (e) => {
+    const dir = e.target.closest('.tree-dir');
+    if (dir) {
+      const dirPath = dir.getAttribute('data-dir');
+      if (dirPath) {
+        if (state.collapsedDirs.has(dirPath)) state.collapsedDirs.delete(dirPath);
+        else state.collapsedDirs.add(dirPath);
+        renderSidebar(state);
+      }
+      return;
+    }
     const it = e.target.closest('.file-item');
     if (it) openFile(it.getAttribute('data-path'));
   });
 
+  $('#outlineNav').addEventListener('mousedown', (e) => {
+    if (e.target.closest('.oc')) {
+      e.preventDefault();
+    }
+  });
+
   $('#outlineNav').addEventListener('click', (e) => {
     const it = e.target.closest('.oc');
-    if (it) scrollToAnchor(state.headings, it.getAttribute('data-id'));
+    if (!it) return;
+    const rawIdx = it.getAttribute('data-all-idx');
+    const allIdx = rawIdx != null ? Number(rawIdx) : null;
+    const anchor = it.getAttribute('data-slug') || it.getAttribute('data-text') || '';
+    scrollToAnchor(anchor, Number.isFinite(allIdx) ? allIdx : null);
   });
 
   $('#content').addEventListener('click', (e) => {
@@ -474,64 +924,10 @@ function wireEvents() {
       return;
     }
 
-    if (e.target.closest('#spClose')) {
-      const f = byPath(state.currentPath);
-      if (f) openFile(f.rel_path);
-      else showWelcome();
-      return;
-    }
-
-    const spFile = e.target.closest('.sp-file');
-    if (spFile) {
-      openFile(spFile.getAttribute('data-file'));
-      return;
-    }
-
-    const spItem = e.target.closest('.sp-item');
-    if (spItem) {
-      openFile(
-        spItem.getAttribute('data-file'),
-        spItem.getAttribute('data-heading') || ''
-      );
-      return;
-    }
-
     const a = e.target.closest('a');
-    if (a) {
-      const href = a.getAttribute('href') || '';
-      if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) {
-        e.preventDefault();
-        openExternalUrl(href).catch((err) => toast('打开链接失败：' + formatError(err)));
-        return;
-      }
-
-      if (/^#[^#]/.test(href)) {
-        e.preventDefault();
-        scrollToAnchor(state.headings, decodeURIComponent(href.slice(1)));
-        return;
-      }
-
-      const [rawFilePart, rawHashPart = ''] = href.split('#');
-      if (/\.(md|markdown)$/i.test(rawFilePart)) {
-        e.preventDefault();
-        let filePart = rawFilePart;
-        try { filePart = decodeURIComponent(filePart); } catch {}
-        let hashPart = rawHashPart;
-        try { hashPart = decodeURIComponent(hashPart); } catch {}
-
-        const resolved = resolveRelPath(state.currentPath, filePart);
-        let target = resolved ? byPath(resolved) : null;
-        if (!target) {
-          const base = filePart.split('/').pop();
-          target = state.files.find((x) => x.name === base) || null;
-        }
-
-        if (target) {
-          openFile(target.rel_path, hashPart);
-        } else {
-          toast('当前工作区未找到该文档：' + filePart);
-        }
-      }
+    if (a && state.view !== 'render') {
+      e.preventDefault();
+      handleLinkNavigation(a.getAttribute('href') || '');
     }
   });
 
@@ -545,7 +941,7 @@ function wireEvents() {
         spyTick = true;
         requestAnimationFrame(() => {
           spyTick = false;
-          updateSpy(state.headings);
+          updateSpy();
         });
       }
     },
@@ -566,13 +962,22 @@ function wireEvents() {
     }
     if (mod && e.key.toLowerCase() === 'f') {
       e.preventDefault();
-      $('#searchInput').focus();
-      $('#searchInput').select();
+      if (state.rootPath) openSearchModal(state);
+      return;
+    }
+    if (mod && e.key.toLowerCase() === 'b' && (e.shiftKey || !e.target.isContentEditable)) {
+      e.preventDefault();
+      toggleSidebar();
+      return;
+    }
+    if (mod && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      if (state.currentPath) saveCurrentDoc();
       return;
     }
     if (mod && e.key.toLowerCase() === 'p') {
       e.preventDefault();
-      if (state.currentPath) window.print();
+      if (state.currentPath) printCurrentDoc();
       return;
     }
     if (mod && e.key.toLowerCase() === 'e') {
@@ -584,14 +989,26 @@ function wireEvents() {
       e.preventDefault();
       const f = byPath(state.currentPath);
       if (!f) return;
-      if (state.view === 'render') showSource(f);
+      if (state.view === 'render') showEdit(f);
+      else if (state.view === 'edit') showSplit(f);
       else showDoc(f);
       return;
     }
 
     const tag = (e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || e.target.isContentEditable) {
-      if (e.key === 'Escape') e.target.blur();
+      if (e.key === 'Escape') {
+        if ($('#searchModal').classList.contains('show')) {
+          closeSearchModal();
+        }
+        e.target.blur();
+      }
+      return;
+    }
+
+    if (e.key === 'Escape' && $('#searchModal').classList.contains('show')) {
+      e.preventDefault();
+      closeSearchModal();
       return;
     }
 
@@ -603,7 +1020,7 @@ function wireEvents() {
       stepFile(-1);
     } else if (e.key === '/') {
       e.preventDefault();
-      $('#searchInput').focus();
+      if (state.rootPath) openSearchModal(state);
     }
   });
 
@@ -636,18 +1053,39 @@ function wireEvents() {
     onFileModified: (payload) => {
       const rel = payload?.rel_path;
       if (!rel || !state.rootPath) return;
-      state.docCache.delete(rel);
+
       const entry = byPath(rel);
       if (!entry) return;
+
+      const cached = state.docCache.get(rel);
+      if (
+        cached &&
+        typeof payload.modified_ms === 'number' &&
+        cached.modified_ms === payload.modified_ms &&
+        entry.size === payload.size
+      ) {
+        return;
+      }
+
+      state.docCache.delete(rel);
       if (typeof payload.modified_ms === 'number') entry.modified_ms = payload.modified_ms;
       if (typeof payload.size === 'number') entry.size = payload.size;
       renderSidebar(state);
 
+      if (state.drafts.has(rel)) {
+        if (state.currentPath === rel) {
+          toast('磁盘文件已被外部修改，已保留当前未保存内容');
+        }
+        return;
+      }
+
       if (state.currentPath === rel) {
-        const scrollTop = $('#content').scrollTop;
-        if (state.view === 'source') {
-          showSource(entry, scrollTop);
+        if (state.view === 'edit') {
+          showEdit(entry);
+        } else if (state.view === 'split') {
+          showSplit(entry);
         } else {
+          const scrollTop = $('#content').scrollTop;
           showDoc(entry, '', scrollTop);
         }
       }
@@ -661,6 +1099,14 @@ function wireEvents() {
 }
 
 async function init() {
+  if (isMac) {
+    document.body.classList.add('os-macos');
+  } else {
+    $('#searchKbd').textContent = 'Ctrl+F';
+    $('#exportKbd').textContent = 'Ctrl+E';
+    $('#printKbd').textContent = 'Ctrl+P';
+  }
+
   try {
     const css = await getHighlightCss();
     if (css) {
@@ -680,7 +1126,9 @@ async function init() {
   }
 
   applyTheme(state.prefs.theme || 'system');
-  document.body.classList.toggle('outline-off', state.prefs.outline_visible === false);
+  const outlineOff = state.prefs.outline_visible === false;
+  document.body.classList.toggle('outline-off', outlineOff);
+  $('#outlineBtn').classList.toggle('on', !outlineOff);
   applyDocWidth(state.prefs.doc_width || '980', true);
 
   if (typeof window.marked === 'undefined') {

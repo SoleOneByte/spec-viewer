@@ -1,6 +1,5 @@
 import { $, esc } from './utils.js';
 import { formatError, searchDocs } from './ipc.js';
-import { chip } from './renderer.js';
 
 function markMatch(s, needleLower) {
   const i = s.toLowerCase().indexOf(needleLower);
@@ -14,30 +13,63 @@ function markMatch(s, needleLower) {
   );
 }
 
+export function openSearchModal(state) {
+  if (!state.rootPath) return;
+  const modal = $('#searchModal');
+  const input = $('#searchInput');
+  if (!modal || !input) return;
+  modal.classList.add('show');
+  input.focus();
+  input.select();
+}
+
+export function closeSearchModal() {
+  const modal = $('#searchModal');
+  if (modal) modal.classList.remove('show');
+}
+
 export async function runSearch(state, qRaw) {
   const q = qRaw.trim();
-  if (!q || !state.rootPath) return;
+  const metaEl = $('#searchMeta');
+  const resultsEl = $('#searchResults');
+
+  if (!state.rootPath) {
+    if (metaEl) metaEl.hidden = true;
+    if (resultsEl) resultsEl.innerHTML = '<div class="sm-empty">请先打开一个 Markdown 文件夹</div>';
+    return;
+  }
+
+  if (!q) {
+    if (metaEl) metaEl.hidden = true;
+    if (resultsEl) {
+      resultsEl.innerHTML = '<div class="sm-empty">输入关键字后按回车，跨当前工作区所有 Markdown 文档搜索</div>';
+    }
+    return;
+  }
 
   let res;
   try {
     res = await searchDocs(q);
   } catch (err) {
-    $('#content').innerHTML = `<div class="search-panel"><div class="sp-empty">搜索失败：${esc(formatError(err))}</div></div>`;
+    if (metaEl) metaEl.hidden = true;
+    if (resultsEl) resultsEl.innerHTML = `<div class="sm-empty">搜索失败：${esc(formatError(err))}</div>`;
+    return;
+  }
+
+  if (metaEl) {
+    metaEl.hidden = false;
+    metaEl.innerHTML =
+      `<span>“${esc(res.query)}” · ${res.total_matches} 处匹配${res.truncated ? '（已截断至 800 处）' : ''}</span>` +
+      `<span>${res.groups.length} 个文件</span>`;
+  }
+
+  if (!res.total_matches) {
+    resultsEl.innerHTML = '<div class="sm-empty">没有找到匹配内容</div>';
     return;
   }
 
   const needle = res.query.toLowerCase();
-  let html =
-    '<div class="search-panel">' +
-    `<div class="sp-head"><span class="sp-title">“${esc(res.query)}” · ${res.total_matches} 处匹配` +
-    (res.truncated ? '（已截断至 800 处）' : '') +
-    '</span>' +
-    '<button class="btn small" id="spClose" type="button">返回文档</button></div>';
-
-  if (!res.total_matches) {
-    html += '<div class="sp-empty">没有找到匹配内容</div>';
-  }
-
+  let html = '';
   res.groups.forEach((g) => {
     html +=
       `<div class="sp-file" data-file="${esc(g.rel_path)}">` +
@@ -54,10 +86,6 @@ export async function runSearch(state, qRaw) {
       .join('');
   });
 
-  html += '</div>';
-  $('#content').innerHTML = html;
-  $('#content').scrollTop = 0;
-  $('#docTitle').textContent = '搜索结果';
-  $('#docMeta').innerHTML = chip(`${res.total_matches} 处匹配 · ${res.groups.length} 个文件`);
-  state.headings = [];
+  resultsEl.innerHTML = html;
+  resultsEl.scrollTop = 0;
 }

@@ -3,9 +3,11 @@ export const state = {
   rootName: '',
   files: [],            // DocEntry[]: { rel_path, name, dir, size, modified_ms }
   currentPath: null,    // rel_path of currently active doc
-  view: 'render',       // 'render' | 'source'
-  headings: [],         // HTMLElement[]
+  view: 'render',       // 'render' | 'edit' | 'split'
+  splitRatio: 50,       // percentage width of left pane in split view
   docCache: new Map(),  // rel_path -> { modified_ms, text, html, lossy_utf8 }
+  drafts: new Map(),    // rel_path -> unsaved text
+  collapsedDirs: new Set(), // collapsed folder rel_paths in sidebar tree
   prefs: {
     theme: 'system',
     doc_width: '980',
@@ -19,11 +21,22 @@ export function byPath(relPath) {
   return state.files.find((f) => f.rel_path === relPath) || null;
 }
 
+export function expandAncestors(relPath) {
+  if (!relPath) return;
+  const parts = relPath.split('/');
+  let acc = '';
+  for (let i = 0; i < parts.length - 1; i++) {
+    acc = acc ? `${acc}/${parts[i]}` : parts[i];
+    state.collapsedDirs.delete(acc);
+  }
+}
+
 export function resetWorkspaceState() {
   state.rootPath = null;
   state.rootName = '';
   state.files = [];
   state.currentPath = null;
-  state.headings = [];
   state.docCache.clear();
+  state.drafts.clear();
+  state.collapsedDirs.clear();
 }

@@ -10,65 +10,186 @@
 </head>
 <body>
   <div id="app">
-    <header class="topbar">
-      <div class="brand">📄<span>Spec 阅读器</span></div>
-      <div id="folderInfo" class="folder-info"></div>
-      <div class="searchwrap">
-        <input id="searchInput" type="search" placeholder="全文搜索：输入关键字后回车，跨所有已加载文档 ( / )">
+    <aside id="sidebar">
+      <div class="sb-top" data-tauri-drag-region>
+        <span class="sb-brand-label" data-tauri-drag-region>Spec 阅读器</span>
+        <div class="sb-top-actions">
+          <button id="newWinBtn" class="icon-btn" type="button" title="打开新窗口 (Cmd/Ctrl+N)">＋</button>
+        </div>
       </div>
-      <button id="themeBtn" class="btn icon" type="button" title="切换明暗主题">🌙</button>
-      <button id="newWinBtn" class="btn" type="button" title="打开新窗口">新窗口</button>
-      <button id="pickBtn" class="btn primary" type="button">选择文件夹</button>
-    </header>
 
-    <div id="layout">
-      <aside id="sidebar">
-        <div class="sb-filter"><input id="fileFilter" type="search" placeholder="筛选文件名"></div>
-        <div id="fileList"></div>
-        <div class="sb-foot">只读浏览 · 不会修改 .md 原文件</div>
-      </aside>
+      <div class="sb-ws-wrap">
+        <button id="wsBtn" class="ws-btn" type="button" title="切换工作区目录">
+          <span>📁</span>
+          <span id="wsName" class="ws-name">选择工作区…</span>
+          <span class="ws-chev">▾</span>
+        </button>
+        <div id="wsPop" class="ws-pop" hidden></div>
+      </div>
 
-      <main id="main">
-        <div id="docHeader">
-          <div class="dh-left">
-            <div id="docTitle"></div>
-            <div id="docMeta"></div>
-          </div>
-          <div class="dh-right">
-            <div class="widthctl">
-              <button id="widthBtn" class="btn" type="button" title="调整正文宽度">↔ 宽度</button>
-              <div id="widthPop" class="pop" hidden>
-                <div class="pop-title">正文宽度（影响文档 / 源码 / 搜索结果）</div>
-                <div class="w-presets">
-                  <button type="button" data-w="900">紧凑</button>
-                  <button type="button" data-w="1100">标准</button>
-                  <button type="button" data-w="1360">宽</button>
-                  <button type="button" data-w="1680">超宽</button>
-                  <button type="button" data-w="fill">全宽</button>
-                </div>
-                <div class="w-slider">
-                  <input id="widthRange" type="range" min="720" max="2400" step="20">
-                  <span id="widthVal"></span>
-                </div>
-              </div>
-            </div>
-            <div class="seg">
-              <button id="viewRender" type="button" class="on">渲染</button>
-              <button id="viewSource" type="button">源码</button>
-            </div>
-            <button id="outlineBtn" class="btn" type="button">大纲</button>
-            <button id="exportBtn" class="btn" type="button" title="导出独立单文件 HTML">导出</button>
-            <button id="printBtn" class="btn" type="button">打印</button>
+      <div class="sb-filter">
+        <input id="fileFilter" type="search" placeholder="筛选文件名…">
+      </div>
+
+      <div id="fileList"></div>
+
+      <div class="sb-foot">
+        <span id="sbCount">未打开目录</span>
+        <span id="sbStatus">手动保存生效</span>
+      </div>
+    </aside>
+
+    <main id="main">
+      <header class="titlebar" data-tauri-drag-region>
+        <div class="tb-left" data-tauri-drag-region>
+          <button id="toggleSbBtn" class="icon-btn on" type="button" title="收起/展开侧边栏 (Cmd/Ctrl+B)">◧</button>
+          <div class="crumb" data-tauri-drag-region>
+            <span id="crumbDir" class="crumb-dir" data-tauri-drag-region hidden></span>
+            <span id="crumbSep" class="crumb-sep" data-tauri-drag-region hidden>/</span>
+            <span id="docTitle" class="crumb-title" data-tauri-drag-region>Spec 阅读器</span>
+            <button id="saveBtn" class="dirty-pill" type="button" hidden title="保存修改 (Cmd/Ctrl+S)">● 未保存 · 点击保存</button>
           </div>
         </div>
+
+        <button id="openSearchBtn" class="search-pill" type="button" title="跨文档全文搜索">
+          <span>🔍 搜索文档…</span>
+          <span id="searchKbd" class="kbd">⌘F</span>
+        </button>
+
+        <div class="tb-right">
+          <div class="seg doc-only" role="tablist">
+            <button id="viewRender" type="button" class="on">预览</button>
+            <button id="viewEdit" type="button">编辑</button>
+            <button id="viewSplit" type="button">分屏</button>
+          </div>
+          <div class="tb-divider doc-only"></div>
+          <button id="outlineBtn" class="icon-btn on doc-only" type="button" title="大纲导航">☰</button>
+          <button id="themeBtn" class="icon-btn" type="button" title="切换明暗主题">🌙</button>
+          <button id="moreBtn" class="icon-btn doc-only" type="button" title="文档信息 / 宽度 / 导出 / 打印">⋯</button>
+        </div>
+
+        <div id="morePop" class="pop" hidden>
+          <div class="pop-sec">
+            <div class="pop-title">文档概览</div>
+            <div id="docMetaGrid" class="meta-grid"></div>
+            <div id="docMetaUpdated" class="meta-updated"></div>
+          </div>
+
+          <div class="pop-sec">
+            <div class="pop-title">正文宽度</div>
+            <div class="w-presets">
+              <button type="button" data-w="900">紧凑</button>
+              <button type="button" data-w="1100">标准</button>
+              <button type="button" data-w="1360">宽</button>
+              <button type="button" data-w="1680">超宽</button>
+              <button type="button" data-w="fill">全宽</button>
+            </div>
+            <div class="w-slider">
+              <input id="widthRange" type="range" min="720" max="2400" step="20">
+              <span id="widthVal"></span>
+            </div>
+          </div>
+
+          <div class="pop-actions">
+            <button id="exportBtn" class="pop-action" type="button">
+              <span>导出独立 HTML…</span>
+              <span class="kbd" id="exportKbd">⌘E</span>
+            </button>
+            <button id="printBtn" class="pop-action" type="button">
+              <span>打印 / 存为 PDF</span>
+              <span class="kbd" id="printKbd">⌘P</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div id="richToolbar" class="rich-toolbar" hidden>
+        <div class="rt-inner">
+          <button class="rt-btn" type="button" data-rt="paragraph" title="正文段落">¶</button>
+          <span class="rt-sep"></span>
+          <button class="rt-btn" type="button" data-rt="h1" title="一级标题">H<small>1</small></button>
+          <button class="rt-btn" type="button" data-rt="h2" title="二级标题">H<small>2</small></button>
+          <button class="rt-btn" type="button" data-rt="h3" title="三级标题">H<small>3</small></button>
+          <span class="rt-sep"></span>
+          <button class="rt-btn" type="button" data-rt="bold" title="加粗 (Cmd/Ctrl+B)"><b>B</b></button>
+          <button class="rt-btn" type="button" data-rt="italic" title="斜体 (Cmd/Ctrl+I)"><i>I</i></button>
+          <button class="rt-btn" type="button" data-rt="strike" title="删除线"><s>S</s></button>
+          <button class="rt-btn" type="button" data-rt="code" title="行内代码">&lt;/&gt;</button>
+          <span class="rt-sep"></span>
+          <button class="rt-btn" type="button" data-rt="bulletList" title="无序列表">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="3" cy="4" r="1" fill="currentColor" stroke="none"/><circle cx="3" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="3" cy="12" r="1" fill="currentColor" stroke="none"/><path d="M6.5 4h7M6.5 8h7M6.5 12h7"/></svg>
+          </button>
+          <button class="rt-btn" type="button" data-rt="orderedList" title="有序列表">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2.2 3.2h1v2.6M2 10.2c.4-.5 1.3-.5 1.5.1.2.6-.7 1-.7 1.7h1.2"/><path d="M6.5 4h7M6.5 8h7M6.5 12h7"/></svg>
+          </button>
+          <button class="rt-btn" type="button" data-rt="taskList" title="待办清单">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="4" height="4" rx="1"/><path d="M3 10.5l1 1 2-2"/><path d="M8.5 4.5h5M8.5 11h5"/></svg>
+          </button>
+          <span class="rt-sep"></span>
+          <button class="rt-btn" type="button" data-rt="blockquote" title="引用">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor"><path d="M3.5 4.5h3v3.5c0 1.7-.9 3-2.5 3.6l-.5-1.1c.9-.4 1.4-1.1 1.5-2H3.5V4.5zm6 0h3v3.5c0 1.7-.9 3-2.5 3.6l-.5-1.1c.9-.4 1.4-1.1 1.5-2H9.5V4.5z"/></svg>
+          </button>
+          <button class="rt-btn" type="button" data-rt="link" title="插入/编辑链接">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 9.5l3-3M5 7.5L3.8 8.7a2.1 2.1 0 103 3L8 10.5M11 8.5l1.2-1.2a2.1 2.1 0 10-3-3L8 5.5"/></svg>
+          </button>
+          <button class="rt-btn" type="button" data-rt="image" title="插入图片">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.8"/><circle cx="5.5" cy="6.2" r="1"/><path d="M2.5 11.5l3.3-3.2 2.4 2.3 2.2-2.1 3.1 3"/></svg>
+          </button>
+          <div class="rt-more-wrap">
+            <button id="rtMoreBtn" class="rt-btn" type="button" title="更多格式">⋯</button>
+            <div id="rtMoreMenu" class="rt-menu" hidden>
+              <div class="rt-menu-sec">标题</div>
+              <button class="rt-menu-item" type="button" data-rt="h4"><span class="rt-mi-tag">H<small>4</small></span><span>标题 4</span></button>
+              <button class="rt-menu-item" type="button" data-rt="h5"><span class="rt-mi-tag">H<small>5</small></span><span>标题 5</span></button>
+              <div class="rt-menu-sep"></div>
+              <button class="rt-menu-item" type="button" data-rt="details"><span class="rt-mi-tag">›</span><span>可折叠小节</span></button>
+              <button class="rt-menu-item" type="button" data-rt="codeBlock"><span class="rt-mi-tag">{ }</span><span>代码块</span></button>
+              <button class="rt-menu-item" type="button" data-rt="mermaid"><span class="rt-mi-tag">◇</span><span>Mermaid 流程图</span></button>
+              <button class="rt-menu-item" type="button" data-rt="table"><span class="rt-mi-tag">⊞</span><span>插入表格 (3×3)</span></button>
+              <button class="rt-menu-item" type="button" data-rt="hr"><span class="rt-mi-tag">—</span><span>分割线</span></button>
+              <div id="rtTableActions" class="rt-table-actions" hidden>
+                <div class="rt-menu-sep"></div>
+                <div class="rt-menu-sec">表格操作</div>
+                <button class="rt-menu-item" type="button" data-rt="addRowAfter"><span class="rt-mi-tag">+行</span><span>在下方插入行</span></button>
+                <button class="rt-menu-item" type="button" data-rt="addColAfter"><span class="rt-mi-tag">+列</span><span>在右侧插入列</span></button>
+                <button class="rt-menu-item" type="button" data-rt="delRow"><span class="rt-mi-tag">−行</span><span>删除当前行</span></button>
+                <button class="rt-menu-item" type="button" data-rt="delCol"><span class="rt-mi-tag">−列</span><span>删除当前列</span></button>
+                <button class="rt-menu-item danger" type="button" data-rt="delTable"><span class="rt-mi-tag">✕</span><span>删除表格</span></button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div id="rtLinkPop" class="rt-link-pop" hidden>
+          <input id="rtLinkInput" type="text" placeholder="输入链接地址（如 https://... 或 ./doc.md）">
+          <button id="rtLinkApply" class="btn small primary" type="button">应用</button>
+          <button id="rtLinkOpen" class="btn small" type="button" hidden>打开</button>
+          <button id="rtLinkRemove" class="btn small" type="button" hidden>移除</button>
+        </div>
+      </div>
+
+      <div id="workspaceBody">
         <div id="content"></div>
         <button id="backTop" type="button" title="回到顶部">↑</button>
-      </main>
+        <aside id="outline">
+          <div class="ol-title">大纲</div>
+          <nav id="outlineNav"></nav>
+        </aside>
+      </div>
+    </main>
+  </div>
 
-      <aside id="outline">
-        <div class="ol-title">大纲</div>
-        <nav id="outlineNav"></nav>
-      </aside>
+  <!-- Spotlight Full-Text Search Modal -->
+  <div id="searchModal" class="search-mask">
+    <div class="search-modal">
+      <div class="sm-head">
+        <span>🔍</span>
+        <input id="searchInput" type="search" placeholder="跨文档全文检索：输入关键字后回车 (Esc 关闭)">
+        <span class="kbd">Esc</span>
+      </div>
+      <div id="searchMeta" class="sm-meta" hidden></div>
+      <div id="searchResults" class="sm-results">
+        <div class="sm-empty">输入关键字后按回车，跨当前工作区所有 Markdown 文档搜索</div>
+      </div>
     </div>
   </div>
 
@@ -77,6 +198,7 @@
 
   <script src="./vendor/marked.min.js"></script>
   <script src="./vendor/mermaid.min.js"></script>
+  <script src="./vendor/rich-editor.min.js"></script>
   <script type="module" src="./js/main.js"></script>
 </body>
 </html>

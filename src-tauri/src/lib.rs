@@ -97,6 +97,16 @@ async fn read_doc(
 }
 
 #[tauri::command]
+async fn save_doc(
+    window: WebviewWindow,
+    registry: State<'_, WorkspaceRegistry>,
+    rel_path: String,
+    text: String,
+) -> Result<DocContent, AppError> {
+    registry.save_doc(window.label(), &rel_path, &text)
+}
+
+#[tauri::command]
 async fn search_docs(
     window: WebviewWindow,
     registry: State<'_, WorkspaceRegistry>,
@@ -132,6 +142,13 @@ async fn export_html(target_path: String, html_content: String) -> Result<(), Ap
 }
 
 #[tauri::command]
+fn print_doc(window: WebviewWindow) -> Result<(), AppError> {
+    window
+        .print()
+        .map_err(|e| AppError::InvalidPath(format!("调起系统打印失败: {e}")))
+}
+
+#[tauri::command]
 fn get_preferences(config: State<'_, ConfigStore>) -> UserPreferences {
     config.get()
 }
@@ -158,10 +175,20 @@ fn create_viewer_window(app: &AppHandle, path: Option<String>) -> Result<String,
         }
     }
 
-    WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
+    let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
         .title("Spec 阅读器 · Markdown 研发文档")
         .inner_size(1320.0, 860.0)
-        .min_inner_size(760.0, 540.0)
+        .min_inner_size(760.0, 540.0);
+
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(16.0, 21.0));
+    }
+
+    builder
         .build()
         .map_err(|e| AppError::InvalidPath(format!("创建窗口失败: {e}")))?;
 
@@ -324,11 +351,13 @@ pub fn run() {
             new_window,
             open_workspace,
             read_doc,
+            save_doc,
             search_docs,
             get_highlight_css_cmd,
             highlight_code_blocks,
             read_asset_data_url,
             export_html,
+            print_doc,
             get_preferences,
             save_preferences
         ])
