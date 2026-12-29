@@ -61,6 +61,11 @@
             <button id="viewSplit" type="button">分屏</button>
           </div>
           <div class="tb-divider doc-only"></div>
+          <button id="commentsBtn" class="cm-tb-btn doc-only" type="button" title="查看与导出 AI 审阅批注">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h11a1 1 0 011 1v6.2a1 1 0 01-1 1H6.3L3.2 14v-2.3H2.5a1 1 0 01-1-1V4.5a1 1 0 011-1z"/></svg>
+            <span>批注</span>
+            <span id="commentsCount" class="cm-badge" hidden>0</span>
+          </button>
           <button id="outlineBtn" class="icon-btn on doc-only" type="button" title="大纲导航">☰</button>
           <button id="themeBtn" class="icon-btn" type="button" title="切换明暗主题">🌙</button>
           <button id="moreBtn" class="icon-btn doc-only" type="button" title="文档信息 / 宽度 / 导出 / 打印">⋯</button>
@@ -174,6 +179,25 @@
           <div class="ol-title">大纲</div>
           <nav id="outlineNav"></nav>
         </aside>
+        <aside id="cmDrawer" class="cm-drawer" hidden>
+          <div class="cm-drawer-head">
+            <div class="cm-drawer-title">
+              <span>审阅批注</span>
+              <span id="cmDrawerCount" class="cm-drawer-badge">0</span>
+            </div>
+            <div class="cm-drawer-tabs">
+              <button id="cmScopeAll" class="cm-tab on" type="button">全部</button>
+              <button id="cmScopeCur" class="cm-tab" type="button">当前文档</button>
+            </div>
+            <button id="cmDrawerClose" class="icon-btn" type="button" title="关闭">✕</button>
+          </div>
+          <div id="cmDrawerList" class="cm-drawer-list"></div>
+          <div class="cm-drawer-foot">
+            <button id="cmCopyAiBtn" class="btn primary small cm-foot-main" type="button">复制给 AI</button>
+            <button id="cmExportAiBtn" class="btn small" type="button">导出文件…</button>
+            <button id="cmClearBtn" class="btn small" type="button" title="清空批注">清空</button>
+          </div>
+        </aside>
       </div>
     </main>
   </div>
@@ -261,6 +285,21 @@
       <span class="ctx-label">全选</span>
       <span class="ctx-kbd" data-ctx-kbd="selectAll">⌘ A</span>
     </button>
+  </div>
+
+  <button id="cmAddBtn" class="cm-add-btn" type="button" hidden title="为选中内容添加 AI 审阅批注" aria-label="添加批注">
+    <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+  </button>
+
+  <div id="cmComposer" class="cm-composer" hidden>
+    <div class="cm-comp-label">选定的文本</div>
+    <div id="cmComposerQuote" class="cm-comp-quote"></div>
+    <textarea id="cmInput" class="cm-comp-input" rows="3" placeholder="为 AI 添加注释"></textarea>
+    <div class="cm-comp-actions">
+      <button id="cmDelete" class="cm-btn-danger" type="button" hidden>删除</button>
+      <button id="cmCancel" class="cm-btn-ghost" type="button">取消</button>
+      <button id="cmSubmit" class="cm-btn-submit" type="button">添加备注 ↵</button>
+    </div>
   </div>
 
   <div id="dropOverlay"><div class="do-inner">📂 释放以加载文件夹</div></div>

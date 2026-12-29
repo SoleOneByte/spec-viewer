@@ -55,6 +55,21 @@ export async function pickSaveHtmlPath(defaultPath) {
   });
 }
 
+export async function pickSaveReviewPath(defaultPath) {
+  const tauri = getTauri();
+  if (!tauri?.dialog?.save) {
+    throw new Error('系统保存弹窗插件未就绪');
+  }
+  return tauri.dialog.save({
+    defaultPath,
+    title: '导出 AI 审阅批注',
+    filters: [
+      { name: 'AI 审阅 Markdown (.md)', extensions: ['md'] },
+      { name: '结构化 JSON (.json)', extensions: ['json'] },
+    ],
+  });
+}
+
 export async function openExternalUrl(url) {
   const tauri = getTauri();
   if (tauri?.opener?.openUrl) {

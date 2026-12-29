@@ -39,8 +39,10 @@ import {
 import { closeSearchModal, openSearchModal, runSearch } from './search.js';
 import { RichMarkdownController } from './rich-editor.js';
 import { initContextMenu } from './context-menu.js';
+import { initReviewComments } from './comments.js';
 
 const isMac = navigator.platform.toUpperCase().includes('MAC');
+let reviewComments = null;
 
 function handleLinkNavigation(href) {
   if (!href) return;
@@ -100,6 +102,7 @@ const richCtrl = new RichMarkdownController({
     updateSpy();
     const entry = byPath(state.currentPath);
     if (entry) updateDocHeader(entry, mdText, art, state.rootName);
+    reviewComments?.refreshOverlays();
   },
   onNavigateLink: handleLinkNavigation,
 });
@@ -145,6 +148,7 @@ function applyDocWidth(v, skipSave = false) {
   r.style.opacity = isFill ? '0.4' : '1';
   $('#widthVal').textContent = isFill ? '全宽' : val;
   updateSpy();
+  reviewComments?.refreshOverlays();
 }
 
 const DEFAULT_SIDEBAR_WIDTH = 250;
@@ -174,6 +178,7 @@ function applySidebarWidth(px, skipSave = false) {
   document.documentElement.style.setProperty('--sbw', `${clamped}px`);
   state.prefs.sidebar_width = clamped;
   if (!skipSave) persistPrefs();
+  reviewComments?.refreshOverlays();
   return clamped;
 }
 
@@ -182,6 +187,7 @@ function applyOutlineWidth(px, skipSave = false) {
   document.documentElement.style.setProperty('--olw', `${clamped}px`);
   state.prefs.outline_width = clamped;
   if (!skipSave) persistPrefs();
+  reviewComments?.refreshOverlays();
   return clamped;
 }
 
@@ -277,6 +283,8 @@ function showWelcome(msg = '') {
   richCtrl.destroy();
   document.body.classList.remove('has-doc');
   resetWorkspaceState();
+  reviewComments?.closeAll();
+  reviewComments?.loadForWorkspace();
   updateSidebarFooter(state);
   renderSidebar(state);
   $('#outlineNav').innerHTML = '';
@@ -386,6 +394,8 @@ async function renderArticleInto(container, entry, text, expectedView, anchor = 
 
   buildOutline();
   updateDocHeader(entry, text, art, state.rootName);
+  reviewComments?.refreshOverlays();
+  reviewComments?.renderDrawer();
 
   if (restoreScrollTop != null) {
     container.scrollTop = restoreScrollTop;
@@ -406,6 +416,7 @@ async function renderArticleInto(container, entry, text, expectedView, anchor = 
     }
     updateDocHeader(entry, text, art, state.rootName);
     updateSpy();
+    reviewComments?.refreshOverlays();
   }
 }
 
@@ -451,6 +462,8 @@ async function showDoc(entry, anchor = '', restoreScrollTop = null) {
       requestAnimationFrame(() => scrollToAnchor(anchor));
     }
     updateSpy();
+    reviewComments?.refreshOverlays();
+    reviewComments?.renderDrawer();
 
     await richCtrl.whenMermaidSettled();
     if (state.currentPath === entry.rel_path && state.view === 'render') {
@@ -460,6 +473,7 @@ async function showDoc(entry, anchor = '', restoreScrollTop = null) {
         c.scrollTop = restoreScrollTop;
       }
       updateSpy();
+      reviewComments?.refreshOverlays();
     }
   } catch (err) {
     console.warn('rich editor mount fallback', err);
@@ -556,6 +570,7 @@ async function showEdit(entry) {
   $('#content').innerHTML = `<div class="edit-wrap">${buildEditorMarkup(text, isDirty)}</div>`;
   $('#outlineNav').innerHTML = '<div class="empty" style="padding:6px 8px">编辑视图无大纲</div>';
   updateDocHeader(entry, text, null, state.rootName);
+  reviewComments?.renderDrawer();
 
   bindEditorTextarea($('#content'), entry, record.text, null);
 }
@@ -581,6 +596,7 @@ function wireSplitResizer(pane, leftPane) {
     const onMove = (ev) => {
       if (rect.width <= 0) return;
       applyRatio(((ev.clientX - rect.left) / rect.width) * 100);
+      reviewComments?.refreshOverlays();
     };
     const onUp = () => {
       resizer.classList.remove('dragging');
@@ -656,19 +672,17 @@ async function showSplit(entry, anchor = '') {
 
 function openFile(relPath, anchor = '') {
   const entry = byPath(relPath);
-  if (!entry) return;
+  if (!entry) return Promise.resolve();
   if (expandAncestors(relPath) || state.workspaceCollapsed) {
     state.workspaceCollapsed = false;
     renderSidebar(state);
   }
   if (anchor) {
-    if (state.view === 'split') showSplit(entry, anchor);
-    else showDoc(entry, anchor);
-    return;
+    return state.view === 'split' ? showSplit(entry, anchor) : showDoc(entry, anchor);
   }
-  if (state.view === 'edit') showEdit(entry);
-  else if (state.view === 'split') showSplit(entry);
-  else showDoc(entry);
+  if (state.view === 'edit') return showEdit(entry);
+  if (state.view === 'split') return showSplit(entry);
+  return showDoc(entry);
 }
 
 async function saveCurrentDoc() {
@@ -741,6 +755,7 @@ async function loadWorkspacePath(path) {
     state.collapsedDirs.clear();
     state.workspaceCollapsed = false;
     updateSaveButton();
+    reviewComments?.loadForWorkspace();
 
     const recents = Array.isArray(state.prefs.recent_workspaces)
       ? state.prefs.recent_workspaces
@@ -905,6 +920,7 @@ async function printCurrentDoc() {
 function toggleSidebar() {
   const off = document.body.classList.toggle('sb-off');
   $('#toggleSbBtn').classList.toggle('on', !off);
+  reviewComments?.refreshOverlays();
 }
 
 function wireEvents() {
@@ -912,6 +928,26 @@ function wireEvents() {
   initContextMenu({
     getState: () => state,
     getRichController: () => richCtrl,
+  });
+  reviewComments = initReviewComments({
+    getState: () => state,
+    getRichController: () => richCtrl,
+    getMarkdownForCurrentDoc: () => {
+      if (state.view === 'render' && richCtrl.editor) {
+        return richCtrl.getMarkdown();
+      }
+      if (state.drafts.has(state.currentPath)) {
+        return state.drafts.get(state.currentPath);
+      }
+      return state.docCache.get(state.currentPath)?.text || '';
+    },
+    openFileAndScroll: async (commentItem) => {
+      if (!commentItem?.relPath) return;
+      if (state.currentPath !== commentItem.relPath || state.view === 'edit') {
+        if (state.view === 'edit') state.view = 'render';
+        await openFile(commentItem.relPath);
+      }
+    },
   });
 
   $('#openFolderBtn').addEventListener('click', () => {
@@ -1005,6 +1041,7 @@ function wireEvents() {
     $('#outlineBtn').classList.toggle('on', !off);
     state.prefs.outline_visible = !off;
     persistPrefs();
+    reviewComments?.refreshOverlays();
   });
 
   $('#moreBtn').addEventListener('click', (e) => {
