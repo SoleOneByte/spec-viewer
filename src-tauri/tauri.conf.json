@@ -1,0 +1,46 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Spec Viewer",
+  "version": "0.1.0",
+  "identifier": "com.specviewer.desktop",
+  "build": {
+    "frontendDist": "../frontend"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Spec 阅读器 · Markdown 研发文档",
+        "width": 1320,
+        "height": 860,
+        "minWidth": 760,
+        "minHeight": 540,
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: https: http: spec-asset: http://spec-asset.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self' data:;"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "fileAssociations": [
+      {
+        "ext": ["md", "markdown"],
+        "name": "Markdown Document",
+        "description": "Markdown Specification Document",
+        "role": "Viewer",
+        "mimeType": "text/markdown"
+      }
+    ]
+  }
+}

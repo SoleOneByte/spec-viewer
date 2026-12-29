@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Spec 阅读器 · Markdown 研发文档</title>
+  <link rel="stylesheet" href="./styles/tokens.css">
+  <link rel="stylesheet" href="./styles/layout.css">
+  <link rel="stylesheet" href="./styles/markdown.css">
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand">📄<span>Spec 阅读器</span></div>
+      <div id="folderInfo" class="folder-info"></div>
+      <div class="searchwrap">
+        <input id="searchInput" type="search" placeholder="全文搜索：输入关键字后回车，跨所有已加载文档 ( / )">
+      </div>
+      <button id="themeBtn" class="btn icon" type="button" title="切换明暗主题">🌙</button>
+      <button id="newWinBtn" class="btn" type="button" title="打开新窗口">新窗口</button>
+      <button id="pickBtn" class="btn primary" type="button">选择文件夹</button>
+    </header>
+
+    <div id="layout">
+      <aside id="sidebar">
+        <div class="sb-filter"><input id="fileFilter" type="search" placeholder="筛选文件名"></div>
+        <div id="fileList"></div>
+        <div class="sb-foot">只读浏览 · 不会修改 .md 原文件</div>
+      </aside>
+
+      <main id="main">
+        <div id="docHeader">
+          <div class="dh-left">
+            <div id="docTitle"></div>
+            <div id="docMeta"></div>
+          </div>
+          <div class="dh-right">
+            <div class="widthctl">
+              <button id="widthBtn" class="btn" type="button" title="调整正文宽度">↔ 宽度</button>
+              <div id="widthPop" class="pop" hidden>
+                <div class="pop-title">正文宽度（影响文档 / 源码 / 搜索结果）</div>
+                <div class="w-presets">
+                  <button type="button" data-w="900">紧凑</button>
+                  <button type="button" data-w="1100">标准</button>
+                  <button type="button" data-w="1360">宽</button>
+                  <button type="button" data-w="1680">超宽</button>
+                  <button type="button" data-w="fill">全宽</button>
+                </div>
+                <div class="w-slider">
+                  <input id="widthRange" type="range" min="720" max="2400" step="20">
+                  <span id="widthVal"></span>
+                </div>
+              </div>
+            </div>
+            <div class="seg">
+              <button id="viewRender" type="button" class="on">渲染</button>
+              <button id="viewSource" type="button">源码</button>
+            </div>
+            <button id="outlineBtn" class="btn" type="button">大纲</button>
+            <button id="exportBtn" class="btn" type="button" title="导出独立单文件 HTML">导出</button>
+            <button id="printBtn" class="btn" type="button">打印</button>
+          </div>
+        </div>
+        <div id="content"></div>
+        <button id="backTop" type="button" title="回到顶部">↑</button>
+      </main>
+
+      <aside id="outline">
+        <div class="ol-title">大纲</div>
+        <nav id="outlineNav"></nav>
+      </aside>
+    </div>
+  </div>
+
+  <div id="dropOverlay"><div class="do-inner">📂 释放以加载文件夹</div></div>
+  <div id="toast"></div>
+
+  <script src="./vendor/marked.min.js"></script>
+  <script src="./vendor/mermaid.min.js"></script>
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>
