@@ -9,7 +9,9 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::error::AppError;
-use crate::workspace::{display_path, scan_markdown_files, DocEntry, WorkspaceRegistry};
+use crate::workspace::{
+    display_path, scan_markdown_files, stat_single_doc, DocEntry, WorkspaceRegistry,
+};
 
 type DebouncedWatcher = Debouncer<notify::RecommendedWatcher>;
 
@@ -60,6 +62,52 @@ impl WatcherRegistry {
             .watcher()
             .watch(&canonical_root, RecursiveMode::Recursive)
             .map_err(|e| AppError::InvalidPath(format!("监听目录失败: {e}")))?;
+
+        let mut guard = self.watchers.lock().expect("watcher lock poisoned");
+        guard.insert(window_label, debouncer);
+        Ok(())
+    }
+
+    pub fn watch_single_file(
+        &self,
+        app: AppHandle,
+        window_label: String,
+        canonical_file: PathBuf,
+    ) -> Result<(), AppError> {
+        self.stop(&window_label);
+
+        let Some(parent_dir) = canonical_file.parent().map(Path::to_path_buf) else {
+            return Ok(());
+        };
+        let target_name = canonical_file
+            .file_name()
+            .map(|n| n.to_os_string())
+            .unwrap_or_default();
+
+        let app_for_cb = app.clone();
+        let label_for_cb = window_label.clone();
+        let file_for_cb = canonical_file.clone();
+
+        let mut debouncer = new_debouncer(
+            Duration::from_millis(250),
+            move |res: DebounceEventResult| {
+                let Ok(events) = res else { return };
+                let matched = events.iter().any(|ev| {
+                    ev.path == file_for_cb
+                        || ev.path.file_name().map(|n| n == target_name).unwrap_or(false)
+                });
+                if !matched {
+                    return;
+                }
+                handle_single_file_fs_change(&app_for_cb, &label_for_cb, &file_for_cb);
+            },
+        )
+        .map_err(|e| AppError::InvalidPath(format!("启动单文件监听失败: {e}")))?;
+
+        debouncer
+            .watcher()
+            .watch(&parent_dir, RecursiveMode::NonRecursive)
+            .map_err(|e| AppError::InvalidPath(format!("监听文件失败: {e}")))?;
 
         let mut guard = self.watchers.lock().expect("watcher lock poisoned");
         guard.insert(window_label, debouncer);
@@ -175,6 +223,44 @@ fn handle_workspace_fs_change(
                 },
             );
         }
+    }
+}
+
+fn handle_single_file_fs_change(
+    app: &AppHandle,
+    window_label: &str,
+    canonical_file: &Path,
+) {
+    let Some(registry) = app.try_state::<WorkspaceRegistry>() else {
+        return;
+    };
+
+    let next_entry = stat_single_doc(canonical_file);
+    let Some(diff) = registry.apply_single_file_update(window_label, canonical_file, next_entry)
+    else {
+        return;
+    };
+
+    if diff.tree_changed {
+        let _ = app.emit_to(
+            window_label,
+            "workspace://tree-changed",
+            TreeChangedPayload {
+                files: diff.files.clone(),
+            },
+        );
+    }
+
+    if let Some(entry) = diff.files.first() {
+        let _ = app.emit_to(
+            window_label,
+            "workspace://file-modified",
+            FileModifiedPayload {
+                rel_path: entry.rel_path.clone(),
+                modified_ms: entry.modified_ms,
+                size: entry.size,
+            },
+        );
     }
 }
 

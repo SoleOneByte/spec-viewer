@@ -5,6 +5,7 @@ import {
   dirCollapseKey,
   expandAncestors,
   folderOrderKey,
+  getWorkspaceBaseDir,
   isDirectoryPinned,
   pinEntryKey,
   removeWorkspaceCache,
@@ -12,6 +13,8 @@ import {
   state,
 } from './state.js';
 import {
+  clearRecentFiles,
+  clearRecentWorkspaces,
   closeWorkspace,
   exportHtml,
   exportPdf,
@@ -21,11 +24,14 @@ import {
   openExternalUrl,
   openWorkspace,
   pickDirectory,
+  pickMarkdownFile,
+  pickOpenTarget,
   pickSaveHtmlPath,
   pickSavePdfPath,
   printDoc,
   readAssetDataUrl,
   readDoc,
+  removeRecentFile,
   removeRecentWorkspace,
   reorderPinnedDirs,
   reorderRecentWorkspaces,
@@ -104,6 +110,8 @@ function handleLinkNavigation(href) {
 
     if (target) {
       openFile(target.rel_path, hashPart);
+    } else if (state.isSingleFile) {
+      toast('独立文件模式下未加载所在目录，无法跳转关联文档：' + filePart);
     } else {
       toast('当前工作区未找到该文档：' + filePart);
     }
@@ -112,7 +120,7 @@ function handleLinkNavigation(href) {
 
 const richCtrl = new RichMarkdownController({
   getWorkspaceContext: () => ({
-    rootPath: state.rootPath,
+    rootPath: getWorkspaceBaseDir(state),
     currentPath: state.currentPath,
   }),
   onDirtyChange: (nextMd, isDirty, relPath = state.currentPath) => {
@@ -131,7 +139,7 @@ const richCtrl = new RichMarkdownController({
     buildOutline();
     updateSpy();
     const entry = byPath(state.currentPath);
-    if (entry) updateDocHeader(entry, mdText, art, state.rootName);
+    if (entry) updateDocHeader(entry, mdText, art, state.rootName, state.isSingleFile);
     reviewComments?.refreshOverlays();
     docSearch?.refresh();
   },
@@ -313,6 +321,14 @@ function parseToSafeHtml(text) {
   }
 }
 
+function closeCurrentDocToHome() {
+  if (state.view === 'render') {
+    richCtrl.flushPendingSync();
+  }
+  closeWorkspace().catch(() => {});
+  showWelcome();
+}
+
 function showWelcome(msg = '') {
   richCtrl.destroy();
   document.body.classList.remove('has-doc');
@@ -331,10 +347,42 @@ function showWelcome(msg = '') {
   $('#backTop').classList.remove('show');
   updateSaveButton();
 
+  const recentFiles = (state.prefs.recent_files || [])
+    .slice()
+    .sort((a, b) => (b.last_opened_ms || 0) - (a.last_opened_ms || 0))
+    .slice(0, 6);
+  const recentFilesHtml =
+    '<div class="w-section">' +
+    '<div class="w-sec-head"><span>最近打开的文件</span>' +
+    (recentFiles.length
+      ? '<button class="w-sec-clear" id="clearRecentFilesBtn" type="button">清除</button>'
+      : '') +
+    '</div>' +
+    (recentFiles.length
+      ? '<div class="recent-list">' +
+        recentFiles
+          .map(
+            (f) =>
+              `<button class="recent-item" type="button" data-recent-path="${esc(f.path)}" title="${esc(f.path)}">` +
+              '<span class="recent-ico" aria-hidden="true">' +
+              '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.2h5.2L12.5 5.5v8.3a1 1 0 01-1 1h-7.5a1 1 0 01-1-1V3.2a1 1 0 011-1z"/><path d="M9 2.4v3.3h3.3"/></svg>' +
+              '</span>' +
+              `<span class="recent-name">${esc(f.name || f.path.split(/[/\\]/).pop() || f.path)}</span>` +
+              `<span class="recent-path">${esc(f.path)}</span>` +
+              '<span class="recent-arrow" aria-hidden="true">→</span>' +
+              '</button>'
+          )
+          .join('') +
+        '</div>'
+      : '<div class="recent-empty">暂无最近打开的独立文件，点击「打开文件夹 / 文件」或拖入 .md 文件后将显示在此处</div>') +
+    '</div>';
+
   const recents = (state.prefs.recent_workspaces || []).slice(0, 6);
   const recentHtml = recents.length
     ? '<div class="w-section">' +
-      '<div class="w-sec-head">最近工作区</div>' +
+      '<div class="w-sec-head"><span>最近工作区</span>' +
+      '<button class="w-sec-clear" id="clearRecentWsBtn" type="button">清除</button>' +
+      '</div>' +
       '<div class="recent-list">' +
       recents
         .map(
@@ -377,19 +425,20 @@ function showWelcome(msg = '') {
     '<div class="w-actions">' +
     '<button class="w-action-primary" id="wPick" type="button">' +
     '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 4.2A1.2 1.2 0 013 3h2.8l1.2 1.4H13a1.2 1.2 0 011.2 1.2v6.2A1.2 1.2 0 0113 13H3a1.2 1.2 0 01-1.2-1.2V4.2z"/><path d="M8 6.8v3.6M6.2 8.6h3.6"/></svg>' +
-    '<span>打开文件夹</span>' +
+    '<span>打开文件夹 / 文件</span>' +
     kbd('O') +
     '</button>' +
     '<div class="w-drop-hint">' +
     '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10V3.5M5.5 6L8 3.5 10.5 6"/><path d="M2.5 10.5v2a1 1 0 001 1h9a1 1 0 001-1v-2"/></svg>' +
-    '<span>拖拽文件夹或 .md 文件到窗口即可打开</span>' +
+    '<span>拖拽文件夹或独立 .md 文件到窗口即可打开</span>' +
     '</div>' +
     '</div>' +
+    recentFilesHtml +
     recentHtml +
     '<div class="w-section">' +
     '<div class="w-sec-head">快捷键</div>' +
     '<div class="w-shortcuts">' +
-    `<div class="w-sc"><span>打开文件夹</span>${kbd('O')}</div>` +
+    `<div class="w-sc"><span>打开文件夹 / 文件</span>${kbd('O')}</div>` +
     `<div class="w-sc"><span>切换预览 / 编辑 / 分屏</span>${kbd('\\')}</div>` +
     `<div class="w-sc"><span>跨文档全文检索</span><span class="w-sc-keys">${kbd('F')}<span class="w-or">/</span><span class="kbd">/</span></span></div>` +
     `<div class="w-sc"><span>保存文档修改</span>${kbd('S')}</div>` +
@@ -455,7 +504,7 @@ async function renderArticleInto(
   if (!isStillValid()) return;
 
   buildOutline();
-  updateDocHeader(entry, text, art, state.rootName);
+  updateDocHeader(entry, text, art, state.rootName, state.isSingleFile);
   reviewComments?.refreshOverlays();
   reviewComments?.renderDrawer();
   docSearch?.refresh();
@@ -479,7 +528,7 @@ async function renderArticleInto(
     } else if (restoreScrollTop != null) {
       container.scrollTop = restoreScrollTop;
     }
-    updateDocHeader(entry, text, art, state.rootName);
+    updateDocHeader(entry, text, art, state.rootName, state.isSingleFile);
     updateSpy();
     reviewComments?.refreshOverlays();
     docSearch?.refresh();
@@ -578,7 +627,7 @@ function buildEditorMarkup(text, isDirty) {
     ? `<span class="dirty-badge">● 未保存（${saveKey} 保存）</span>`
     : '<span>Markdown 编辑 · 已同步磁盘</span>';
   return (
-    `<div class="editor-bar">${badge}<span>${lines} 行</span></div>` +
+    `<div class="editor-bar">${badge}<span class="editor-bar-right"><span>${lines} 行</span><button class="rt-close-btn editor-close-btn" type="button" data-close-doc="1" title="关闭当前文档并返回首页">✕ 关闭</button></span></div>` +
     `<textarea class="md-editor" spellcheck="false" placeholder="在此输入 Markdown 内容...">${esc(text)}</textarea>`
   );
 }
@@ -621,7 +670,7 @@ function bindEditorTextarea(container, entry, diskText, onLiveUpdate) {
       const badge = isDirty
         ? `<span class="dirty-badge">● 未保存（${saveKey} 保存）</span>`
         : '<span>Markdown 编辑 · 已同步磁盘</span>';
-      bar.innerHTML = `${badge}<span>${lines} 行</span>`;
+      bar.innerHTML = `${badge}<span class="editor-bar-right"><span>${lines} 行</span><button class="rt-close-btn editor-close-btn" type="button" data-close-doc="1" title="关闭当前文档并返回首页">✕ 关闭</button></span>`;
     }
 
     if (onLiveUpdate) {
@@ -631,7 +680,7 @@ function bindEditorTextarea(container, entry, diskText, onLiveUpdate) {
         onLiveUpdate(val);
       }, 180);
     } else {
-      updateDocHeader(entry, val, null, state.rootName);
+      updateDocHeader(entry, val, null, state.rootName, state.isSingleFile);
       docSearch?.refresh();
     }
   });
@@ -676,7 +725,7 @@ async function showEdit(entry) {
   const isDirty = state.drafts.has(entry.rel_path);
   $('#content').innerHTML = `<div class="edit-wrap">${buildEditorMarkup(text, isDirty)}</div>`;
   $('#outlineNav').innerHTML = '<div class="empty" style="padding:6px 8px">编辑视图无大纲</div>';
-  updateDocHeader(entry, text, null, state.rootName);
+  updateDocHeader(entry, text, null, state.rootName, state.isSingleFile);
   reviewComments?.renderDrawer();
   docSearch?.refresh();
 
@@ -805,7 +854,7 @@ async function showSplit(entry, anchor = '') {
 function openFile(relPath, anchor = '') {
   const entry = byPath(relPath);
   if (!entry) return Promise.resolve();
-  if (expandAncestors(relPath, state.rootPath)) {
+  if (!state.isSingleFile && expandAncestors(relPath, state.rootPath)) {
     renderSidebar(state);
   }
   if (anchor) {
@@ -869,10 +918,10 @@ async function saveCurrentDoc() {
       const bar = $('.editor-bar');
       if (bar) {
         const lines = saved.text.split('\n').length;
-        bar.innerHTML = `<span>Markdown 编辑 · 已同步磁盘</span><span>${lines} 行</span>`;
+        bar.innerHTML = `<span>Markdown 编辑 · 已同步磁盘</span><span class="editor-bar-right"><span>${lines} 行</span><button class="rt-close-btn editor-close-btn" type="button" data-close-doc="1" title="关闭当前文档并返回首页">✕ 关闭</button></span>`;
       }
       const art = $('article.md');
-      updateDocHeader(entry, saved.text, art, state.rootName);
+      updateDocHeader(entry, saved.text, art, state.rootName, state.isSingleFile);
     }
     toast('已保存：' + entry.name);
   } catch (err) {
@@ -881,7 +930,7 @@ async function saveCurrentDoc() {
 }
 
 function stepFile(delta) {
-  if (!state.files.length) return;
+  if (state.files.length <= 1) return;
   const visibleItems = $$('#fileList .file-item').filter(
     (el) => el.dataset.ws === state.rootPath && el.dataset.path
   );
@@ -897,7 +946,9 @@ function stepFile(delta) {
   const curIdx = pool.indexOf(state.currentPath);
   const idx = curIdx >= 0 ? curIdx : 0;
   const next = Math.min(pool.length - 1, Math.max(0, idx + delta));
-  openFile(pool[next]);
+  if (pool[next] && pool[next] !== state.currentPath) {
+    openFile(pool[next]);
+  }
 }
 
 async function ensureWorkspaceScanned(wsPath, { silent = false } = {}) {
@@ -1055,6 +1106,59 @@ async function loadWorkspacePath(path, preferredRelPath = null) {
     failedScanWorkspaces.delete(path);
     failedScanWorkspaces.delete(snap.root_path);
 
+    if (snap.is_single_file) {
+      state.isSingleFile = true;
+      state.rootPath = snap.root_path;
+      state.rootName = snap.root_name;
+      state.files = snap.files;
+      state.currentPath = null;
+      bindWorkspaceMaps(snap.root_path);
+      updateSaveButton();
+      docSearch?.clear();
+      reviewComments?.closeAll();
+      reviewComments?.loadForWorkspace();
+
+      const now = Date.now();
+      const openFiles = Array.isArray(state.prefs.open_files)
+        ? state.prefs.open_files
+        : (state.prefs.open_files = []);
+      const existingOpen = openFiles.find((f) => f.path === snap.root_path);
+      if (existingOpen) {
+        existingOpen.name = snap.root_name;
+        existingOpen.last_opened_ms = now;
+      } else {
+        openFiles.unshift({ path: snap.root_path, name: snap.root_name, last_opened_ms: now });
+      }
+
+      const recentFiles = Array.isArray(state.prefs.recent_files)
+        ? state.prefs.recent_files.filter((f) => f.path !== snap.root_path)
+        : [];
+      recentFiles.unshift({ path: snap.root_path, name: snap.root_name, last_opened_ms: now });
+      state.prefs.recent_files = recentFiles.slice(0, 30);
+
+      updateSidebarFooter(state);
+      renderSidebar(state);
+
+      getPreferences()
+        .then((p) => {
+          if (loadSeq !== workspaceLoadSeq || !p) return;
+          if (Array.isArray(p.open_files)) state.prefs.open_files = p.open_files;
+          if (Array.isArray(p.recent_files)) state.prefs.recent_files = p.recent_files;
+        })
+        .catch(() => {});
+
+      const target =
+        (snap.initial_file && byPath(snap.initial_file)) ||
+        state.files[0];
+      if (target) {
+        await openFile(target.rel_path);
+      }
+      if (loadSeq === workspaceLoadSeq) {
+        toast(`已打开文件：${snap.root_name}`);
+      }
+      return;
+    }
+
     if (!snap.files.length) {
       state.workspaceFiles.set(snap.root_path, []);
       state.expandedWorkspaces.add(snap.root_path);
@@ -1063,6 +1167,7 @@ async function loadWorkspacePath(path, preferredRelPath = null) {
       return;
     }
 
+    state.isSingleFile = false;
     state.rootPath = snap.root_path;
     state.rootName = snap.root_name;
     state.files = snap.files;
@@ -1109,7 +1214,7 @@ async function loadWorkspacePath(path, preferredRelPath = null) {
     }
   } catch (err) {
     if (loadSeq === workspaceLoadSeq) {
-      toast('打开目录失败：' + formatError(err));
+      toast('打开失败：' + formatError(err));
     }
   }
 }
@@ -1121,6 +1226,55 @@ async function triggerPickDirectory() {
   } catch (err) {
     toast('选择文件夹失败：' + formatError(err));
   }
+}
+
+async function triggerPickMarkdownFile() {
+  try {
+    const selected = await pickMarkdownFile();
+    if (selected) await loadWorkspacePath(selected);
+  } catch (err) {
+    toast('选择文件失败：' + formatError(err));
+  }
+}
+
+function hideOpenChoiceMenu() {
+  const menu = $('#openChoiceMenu');
+  if (menu) menu.hidden = true;
+}
+
+function showOpenChoiceMenu(anchorEl = null) {
+  const menu = $('#openChoiceMenu');
+  if (!menu) return;
+  menu.style.left = '0px';
+  menu.style.top = '0px';
+  menu.hidden = false;
+  const menuRect = menu.getBoundingClientRect();
+  const pad = 8;
+  let x = 16;
+  let y = 52;
+  if (anchorEl) {
+    const r = anchorEl.getBoundingClientRect();
+    x = r.left;
+    y = r.bottom + 6;
+  }
+  const left = Math.max(pad, Math.min(x, window.innerWidth - menuRect.width - pad));
+  const top = Math.max(pad, Math.min(y, window.innerHeight - menuRect.height - pad));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+}
+
+async function triggerOpenTarget(anchorEl = null) {
+  hideOpenChoiceMenu();
+  if (isMac) {
+    try {
+      const selected = await pickOpenTarget();
+      if (selected) await loadWorkspacePath(selected);
+    } catch (err) {
+      toast('打开失败：' + formatError(err));
+    }
+    return;
+  }
+  showOpenChoiceMenu(anchorEl);
 }
 
 function collectExportCss() {
@@ -1438,8 +1592,67 @@ function wireEvents() {
     },
   });
 
-  $('#openFolderBtn').addEventListener('click', () => {
-    triggerPickDirectory();
+  $('#closeDocBtn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeCurrentDocToHome();
+  });
+
+  $('#openFolderBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    triggerOpenTarget(e.currentTarget);
+  });
+
+  $('#openChoiceMenu')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-open-choice]');
+    if (!btn) return;
+    e.stopPropagation();
+    const choice = btn.getAttribute('data-open-choice');
+    hideOpenChoiceMenu();
+    if (choice === 'folder') triggerPickDirectory();
+    else if (choice === 'file') triggerPickMarkdownFile();
+  });
+
+  document.addEventListener('mousedown', (e) => {
+    const menu = $('#openChoiceMenu');
+    if (menu && !menu.hidden && !e.target.closest('#openChoiceMenu') && !e.target.closest('#openFolderBtn, #wPick')) {
+      hideOpenChoiceMenu();
+    }
+  });
+
+  $('#singleFileList')?.addEventListener('click', async (e) => {
+    const rmBtn = e.target.closest('[data-single-remove]');
+    if (rmBtn) {
+      e.stopPropagation();
+      const rmPath = rmBtn.getAttribute('data-single-remove');
+      if (!rmPath) return;
+      try {
+        const updated = await removeRecentFile(rmPath);
+        state.prefs.open_files = updated.open_files || [];
+        if (Array.isArray(updated.recent_files)) {
+          state.prefs.recent_files = updated.recent_files;
+        }
+      } catch (err) {
+        toast('移除文件失败：' + formatError(err));
+        return;
+      }
+      removeWorkspaceCache(rmPath);
+      if (state.isSingleFile && rmPath === state.rootPath) {
+        closeWorkspace().catch(() => {});
+        showWelcome();
+      } else {
+        renderSidebar(state);
+      }
+      return;
+    }
+
+    const row = e.target.closest('.single-file-row');
+    if (row) {
+      const absPath = row.getAttribute('data-abs-path');
+      if (!absPath) return;
+      if (!state.isSingleFile || absPath !== state.rootPath) {
+        await loadWorkspacePath(absPath);
+      }
+    }
   });
 
   $('#toggleSbBtn').addEventListener('click', toggleSidebar);
@@ -1699,9 +1912,47 @@ function wireEvents() {
     scrollToAnchor(anchor, Number.isFinite(allIdx) ? allIdx : null);
   });
 
-  $('#content').addEventListener('click', (e) => {
-    if (e.target.closest('#wPick')) {
-      triggerPickDirectory();
+  $('#content').addEventListener('click', async (e) => {
+    if (e.target.closest('[data-close-doc]')) {
+      e.stopPropagation();
+      closeCurrentDocToHome();
+      return;
+    }
+    if (e.target.closest('#clearRecentFilesBtn')) {
+      e.stopPropagation();
+      try {
+        const updated = await clearRecentFiles();
+        state.prefs.recent_files = updated.recent_files || [];
+        showWelcome();
+        toast('已清除最近打开的文件记录');
+      } catch (err) {
+        toast('清除失败：' + formatError(err));
+      }
+      return;
+    }
+    if (e.target.closest('#clearRecentWsBtn')) {
+      e.stopPropagation();
+      const wsPaths = (state.prefs.recent_workspaces || []).map((w) => w.path);
+      try {
+        const updated = await clearRecentWorkspaces();
+        state.prefs.recent_workspaces = updated.recent_workspaces || [];
+        state.prefs.folder_orders = updated.folder_orders || {};
+        state.prefs.pinned_dirs = updated.pinned_dirs || [];
+        for (const p of wsPaths) {
+          failedScanWorkspaces.delete(p);
+          removeWorkspaceCache(p);
+        }
+        showWelcome();
+        toast('已清除最近工作区');
+      } catch (err) {
+        toast('清除失败：' + formatError(err));
+      }
+      return;
+    }
+    const pickBtn = e.target.closest('#wPick');
+    if (pickBtn) {
+      e.stopPropagation();
+      triggerOpenTarget(pickBtn);
       return;
     }
 
@@ -1736,12 +1987,21 @@ function wireEvents() {
   );
 
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      const openMenu = $('#openChoiceMenu');
+      if (openMenu && !openMenu.hidden) {
+        e.preventDefault();
+        hideOpenChoiceMenu();
+        return;
+      }
+    }
     const mod = isMac
       ? e.metaKey && !e.ctrlKey && !e.altKey
       : e.ctrlKey && !e.metaKey && !e.altKey;
     if (mod && e.key.toLowerCase() === 'o') {
       e.preventDefault();
-      triggerPickDirectory();
+      if (!isMac && e.shiftKey) triggerPickMarkdownFile();
+      else triggerOpenTarget($('#openFolderBtn'));
       return;
     }
     if (mod && e.key.toLowerCase() === 'f') {
@@ -1832,7 +2092,9 @@ function wireEvents() {
     onTreeChanged: (payload) => {
       if (!state.rootPath || !payload?.files) return;
       state.files = payload.files;
-      state.workspaceFiles.set(state.rootPath, state.files);
+      if (!state.isSingleFile) {
+        state.workspaceFiles.set(state.rootPath, state.files);
+      }
       const validSet = new Set(state.files.map((f) => f.rel_path));
       const curRemoved = Boolean(state.currentPath && !validSet.has(state.currentPath));
       if (curRemoved) {
@@ -1849,12 +2111,13 @@ function wireEvents() {
       renderSidebar(state);
 
       if (curRemoved) {
-        toast('当前文档已被移除');
+        const wasSingle = state.isSingleFile;
+        toast(wasSingle ? '当前文件已被移除' : '当前文档已被移除');
         if (state.files.length > 0) {
           openFile(state.files[0].rel_path);
         } else {
           closeWorkspace().catch(() => {});
-          showWelcome('当前工作区已无 .md 文件');
+          showWelcome(wasSingle ? '当前文件已被移除' : '当前工作区已无 .md 文件');
         }
       }
     },

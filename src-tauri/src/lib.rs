@@ -60,8 +60,31 @@ async fn new_window(app: AppHandle, path: Option<String>) -> Result<String, AppE
 }
 
 #[tauri::command]
+async fn pick_open_target(window: WebviewWindow) -> Result<Option<String>, AppError> {
+    #[cfg(target_os = "macos")]
+    {
+        let handle = rfd::AsyncFileDialog::new()
+            .set_title("选择文件夹或 Markdown 文件")
+            .add_filter("Markdown 文档", &["md", "markdown"])
+            .set_parent(&window)
+            .pick_file_or_folder()
+            .await;
+        return Ok(handle.map(|h| display_path(h.path())));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        Err(AppError::InvalidPath(
+            "UNSUPPORTED_COMBINED_PICKER".to_string(),
+        ))
+    }
+}
+
+#[tauri::command]
 async fn scan_workspace(path: String) -> Result<WorkspaceSnapshot, AppError> {
-    let (_canon_root, snapshot) = scan_workspace_snapshot(PathBuf::from(&path).as_path())?;
+    let (_canon_root, _single_file, snapshot) =
+        scan_workspace_snapshot(PathBuf::from(&path).as_path())?;
     Ok(snapshot)
 }
 
@@ -75,14 +98,25 @@ async fn open_workspace(
     path: String,
 ) -> Result<WorkspaceSnapshot, AppError> {
     let mut snapshot = registry.open(window.label(), PathBuf::from(&path).as_path())?;
-    if snapshot.initial_file.is_none() {
-        snapshot.initial_file = config.last_file_for(&snapshot.root_path);
-    }
-    let _ = config.record_recent_workspace(&snapshot.root_path, &snapshot.root_name);
+    if snapshot.is_single_file {
+        let _ = config.record_recent_file(&snapshot.root_path, &snapshot.root_name);
+        if let Some(single_file) = registry.single_file(window.label()) {
+            if let Err(err) =
+                watcher_registry.watch_single_file(app, window.label().to_string(), single_file)
+            {
+                eprintln!("single-file watcher start warning: {err}");
+            }
+        }
+    } else {
+        if snapshot.initial_file.is_none() {
+            snapshot.initial_file = config.last_file_for(&snapshot.root_path);
+        }
+        let _ = config.record_recent_workspace(&snapshot.root_path, &snapshot.root_name);
 
-    if let Ok(canon_root) = registry.canonical_root(window.label()) {
-        if let Err(err) = watcher_registry.watch(app, window.label().to_string(), canon_root) {
-            eprintln!("watcher start warning: {err}");
+        if let Ok(canon_root) = registry.canonical_root(window.label()) {
+            if let Err(err) = watcher_registry.watch(app, window.label().to_string(), canon_root) {
+                eprintln!("watcher start warning: {err}");
+            }
         }
     }
 
@@ -109,14 +143,16 @@ async fn read_doc(
     rel_path: String,
 ) -> Result<DocContent, AppError> {
     let doc = registry.read_doc(window.label(), &rel_path)?;
-    if let Ok(root) = registry.canonical_root(window.label()) {
-        let root_path = display_path(&root);
-        let rel = doc.rel_path.clone();
-        std::thread::spawn(move || {
-            if let Some(cfg) = app.try_state::<ConfigStore>() {
-                let _ = cfg.update_last_file(&root_path, &rel);
-            }
-        });
+    if registry.single_file(window.label()).is_none() {
+        if let Ok(root) = registry.canonical_root(window.label()) {
+            let root_path = display_path(&root);
+            let rel = doc.rel_path.clone();
+            std::thread::spawn(move || {
+                if let Some(cfg) = app.try_state::<ConfigStore>() {
+                    let _ = cfg.update_last_file(&root_path, &rel);
+                }
+            });
+        }
     }
     Ok(doc)
 }
@@ -197,6 +233,24 @@ fn remove_recent_workspace(
     path: String,
 ) -> Result<UserPreferences, AppError> {
     config.remove_recent_workspace(&path)
+}
+
+#[tauri::command]
+fn remove_recent_file(
+    config: State<'_, ConfigStore>,
+    path: String,
+) -> Result<UserPreferences, AppError> {
+    config.remove_recent_file(&path)
+}
+
+#[tauri::command]
+fn clear_recent_files(config: State<'_, ConfigStore>) -> Result<UserPreferences, AppError> {
+    config.clear_recent_files()
+}
+
+#[tauri::command]
+fn clear_recent_workspaces(config: State<'_, ConfigStore>) -> Result<UserPreferences, AppError> {
+    config.clear_recent_workspaces()
 }
 
 #[tauri::command]
@@ -420,6 +474,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             take_startup_path,
             new_window,
+            pick_open_target,
             scan_workspace,
             open_workspace,
             close_workspace,
@@ -435,6 +490,9 @@ pub fn run() {
             get_preferences,
             save_preferences,
             remove_recent_workspace,
+            remove_recent_file,
+            clear_recent_files,
+            clear_recent_workspaces,
             reorder_recent_workspaces,
             save_folder_order,
             toggle_pinned_dir,

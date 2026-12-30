@@ -916,7 +916,11 @@ export function initReviewComments({
       toast(drawerScope === 'current' ? '当前文档还没有批注' : '当前还没有任何批注');
       return;
     }
-    const rawRoot = (getState().rootName || 'spec').replace(/[\\/:*?"<>|]+/g, '-').replace(/^-+|-+$/g, '') || 'spec';
+    const rawRoot =
+      (getState().rootName || 'spec')
+        .replace(/\.(md|markdown)$/i, '')
+        .replace(/[\\/:*?"<>|]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'spec';
     const baseName = `${rawRoot}-ai-review.md`;
     let targetPath;
     try {

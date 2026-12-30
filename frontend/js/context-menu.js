@@ -1,5 +1,5 @@
 import { $, $$, buildRelativeImgPath, encodeMarkdownImagePath, isWindowsOS, toast } from './utils.js';
-import { isDirectoryPinned } from './state.js';
+import { getWorkspaceBaseDir, isDirectoryPinned } from './state.js';
 import { pickImageFile, readClipboard, revealInFileManager, writeClipboard } from './ipc.js';
 
 function isMacOS() {
@@ -304,17 +304,18 @@ export function initContextMenu({ getState, getRichController, onTogglePinDirect
       }
       case 'image': {
         const st = getState();
+        const baseDir = getWorkspaceBaseDir(st);
         let picked = null;
         try {
-          picked = await pickImageFile(st.rootPath);
+          picked = await pickImageFile(baseDir);
         } catch (err) {
           toast('选择图片失败：' + (err?.message || err));
           return;
         }
         if (!picked) return;
-        const rel = buildRelativeImgPath(st.rootPath, st.currentPath, picked);
+        const rel = buildRelativeImgPath(baseDir, st.currentPath, picked);
         if (!rel) {
-          toast('请选择当前工作区文件夹内的图片，以保持相对路径引用');
+          toast('请选择当前目录内的图片，以保持相对路径引用');
           return;
         }
         const name = rel.split('/').pop() || 'image';
@@ -600,6 +601,7 @@ export function initContextMenu({ getState, getRichController, onTogglePinDirect
   const sidebarEl = $('#sidebar');
   const fileListEl = $('#fileList');
   const pinnedListEl = $('#pinnedList');
+  const singleFileListEl = $('#singleFileList');
   const revealLabelEl = $('#sbCtxRevealLabel');
   const sbPinBtn = $('#sbCtxPinBtn');
   const sbPinSep = $('#sbCtxPinSep');
@@ -654,7 +656,7 @@ export function initContextMenu({ getState, getRichController, onTogglePinDirect
     const wsRow = !fileRow && !dirRow ? e.target.closest('.ws-root') : null;
     const rowEl = fileRow || dirRow || wsRow;
 
-    if (!rowEl || e.target.closest('[data-ws-remove], [data-unpin-kind]')) {
+    if (!rowEl || e.target.closest('[data-ws-remove], [data-unpin-kind], [data-single-remove]')) {
       hideSbMenu();
       return;
     }
@@ -664,10 +666,16 @@ export function initContextMenu({ getState, getRichController, onTogglePinDirect
     let pinInfo = null;
     if (fileRow) {
       const rel = fileRow.getAttribute('data-path') || '';
-      const wsBase = fileRow.getAttribute('data-ws') || st.rootPath;
-      if (!rel || !wsBase) return;
-      absPath = joinNativePath(wsBase, rel);
-      relPath = formatNativeRelPath(rel, wsBase);
+      if (fileRow.getAttribute('data-single-file') === '1') {
+        absPath = fileRow.getAttribute('data-abs-path') || st.rootPath || '';
+        relPath = rel;
+        if (!absPath) return;
+      } else {
+        const wsBase = fileRow.getAttribute('data-ws') || st.rootPath;
+        if (!rel || !wsBase) return;
+        absPath = joinNativePath(wsBase, rel);
+        relPath = formatNativeRelPath(rel, wsBase);
+      }
     } else if (dirRow) {
       const rel = dirRow.getAttribute('data-dir') || '';
       const wsBase = dirRow.getAttribute('data-ws') || st.rootPath;
@@ -773,6 +781,7 @@ export function initContextMenu({ getState, getRichController, onTogglePinDirect
   content.addEventListener('scroll', hideMenu, { passive: true, capture: true });
   fileListEl?.addEventListener('scroll', hideSbMenu, { passive: true });
   pinnedListEl?.addEventListener('scroll', hideSbMenu, { passive: true });
+  singleFileListEl?.addEventListener('scroll', hideSbMenu, { passive: true });
   window.addEventListener('blur', () => {
     hideMenu();
     hideSbMenu();

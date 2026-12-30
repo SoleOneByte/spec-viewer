@@ -1,7 +1,8 @@
 export const state = {
   rootPath: null,
   rootName: '',
-  files: [],                 // DocEntry[] of active workspace
+  isSingleFile: false,       // true when previewing a standalone .md file without loading its parent folder
+  files: [],                 // DocEntry[] of active workspace (or [singleEntry] in single-file mode)
   currentPath: null,         // rel_path of currently active doc
   view: 'render',            // 'render' | 'edit' | 'split'
   splitRatio: 50,            // percentage width of left pane in split view
@@ -21,6 +22,8 @@ export const state = {
     sidebar_width: 250,
     outline_width: 218,
     recent_workspaces: [],
+    open_files: [],
+    recent_files: [],
     folder_orders: {},
     pinned_dirs: [],
   },
@@ -119,9 +122,22 @@ export function expandAncestors(relPath, wsPath = state.rootPath) {
   return changed;
 }
 
+export function getWorkspaceBaseDir(st = state) {
+  if (!st?.rootPath) return '';
+  if (!st.isSingleFile) return st.rootPath;
+  const raw = String(st.rootPath);
+  const idx = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\'));
+  if (idx < 0) return '';
+  if (idx === 0) return '/';
+  const parent = raw.slice(0, idx);
+  if (/^[a-z]:$/i.test(parent)) return parent + '\\';
+  return parent;
+}
+
 export function resetWorkspaceState() {
   state.rootPath = null;
   state.rootName = '';
+  state.isSingleFile = false;
   state.files = [];
   state.currentPath = null;
   state.docCache = new Map();

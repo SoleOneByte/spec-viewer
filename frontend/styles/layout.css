@@ -153,6 +153,84 @@ body.os-macos .sb-top {
 }
 #fileFilter:focus { border-color: var(--accent); }
 
+/* ---------- standalone files section (unified divider style) ---------- */
+.sb-single-section {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+}
+.sb-single-section[hidden] {
+  display: none;
+}
+.sb-sec-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 12px 4px;
+  user-select: none;
+}
+.sb-single-list {
+  padding: 0 8px 4px;
+  max-height: 28vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.sb-single-section.has-pinned-below .sb-single-list {
+  padding-bottom: 8px;
+}
+.sb-single-list .file-item {
+  padding-left: 8px;
+  padding-right: 4px;
+}
+.single-file-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  overflow: hidden;
+}
+.single-file-main .f-name {
+  flex: 0 1 auto;
+}
+.single-file-origin {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: var(--text3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
+}
+.single-file-remove {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text3);
+  font-size: 13.5px;
+  line-height: 1;
+  cursor: pointer;
+  flex: none;
+  opacity: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity .12s ease, background .12s ease, color .12s ease;
+}
+.single-file-row:hover .single-file-remove,
+.single-file-row.active .single-file-remove,
+.single-file-remove:focus-visible {
+  opacity: .72;
+}
+.single-file-remove:hover {
+  opacity: 1 !important;
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
 /* ---------- sticky pinned directories zone & divider ---------- */
 .sb-pinned-section {
   flex: none;
@@ -669,14 +747,21 @@ body:not(.has-doc) .doc-only { display: none; }
 /* ---------- rich-text formatting toolbar (preview WYSIWYG) ---------- */
 .rich-toolbar {
   flex: none;
+  display: flex;
+  align-items: center;
   background: var(--canvas);
   border-bottom: 1px solid var(--border);
-  padding: 5px 0;
+  padding: 5px 12px 5px 0;
   position: relative;
   z-index: 12;
   user-select: none;
 }
+.rich-toolbar[hidden] {
+  display: none;
+}
 .rt-inner {
+  flex: 1;
+  min-width: 0;
   width: 100%;
   max-width: var(--docw, 980px);
   margin: 0 auto;
@@ -685,6 +770,41 @@ body:not(.has-doc) .doc-only { display: none; }
   align-items: center;
   flex-wrap: wrap;
   gap: 2px;
+}
+.rt-close-btn {
+  flex: none;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text2);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  transition: background .12s ease, color .12s ease, border-color .12s ease;
+}
+.rt-close-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--border);
+  color: var(--text);
+}
+.rt-close-btn:active {
+  transform: translateY(0.5px);
+}
+.editor-bar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.editor-close-btn {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11.5px;
 }
 .rt-inner > .rt-btn:first-child {
   margin-left: -7px;
@@ -1143,11 +1263,30 @@ body.outline-off #olResizer { display: none; }
   margin-top: 22px;
 }
 .w-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   font-size: 11.5px;
   font-weight: 600;
   color: var(--text3);
   letter-spacing: .04em;
   margin-bottom: 8px;
+}
+.w-sec-clear {
+  height: 22px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text3);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background .12s ease, color .12s ease;
+}
+.w-sec-clear:hover {
+  background: var(--surface-hover);
+  color: var(--text);
 }
 .recent-list {
   display: flex;
@@ -1213,6 +1352,15 @@ body.outline-off #olResizer { display: none; }
   opacity: 1;
   transform: translateX(0);
   color: var(--accent);
+}
+.recent-empty {
+  padding: 13px 14px;
+  border: 1px dashed var(--border);
+  border-radius: 11px;
+  background: var(--sidebar);
+  color: var(--text3);
+  font-size: 12.5px;
+  text-align: center;
 }
 
 .w-shortcuts {

@@ -152,7 +152,7 @@ export function getWorkspaceEntries(state) {
   const list = Array.isArray(state.prefs?.recent_workspaces)
     ? state.prefs.recent_workspaces.slice()
     : [];
-  if (state.rootPath && !list.some((w) => w.path === state.rootPath)) {
+  if (state.rootPath && !state.isSingleFile && !list.some((w) => w.path === state.rootPath)) {
     const fallbackName = state.rootPath.split(/[/\\]/).filter(Boolean).pop() || state.rootPath;
     list.unshift({
       path: state.rootPath,
@@ -291,10 +291,63 @@ function cancelActiveSidebarDrag() {
   }
 }
 
+export function getSingleFileEntries(state) {
+  const list = Array.isArray(state.prefs?.open_files)
+    ? state.prefs.open_files.slice()
+    : [];
+  if (state.isSingleFile && state.rootPath && !list.some((f) => f.path === state.rootPath)) {
+    const fallbackName = state.rootPath.split(/[/\\]/).filter(Boolean).pop() || state.rootPath;
+    list.unshift({
+      path: state.rootPath,
+      name: state.rootName || fallbackName,
+    });
+  }
+  return list;
+}
+
+function computeFileOriginLabels(files) {
+  const labels = new Map();
+  const byDisplayName = new Map();
+
+  for (const f of files) {
+    const displayName = (f.name || f.path.split(/[/\\]/).pop() || '')
+      .replace(/\.(md|markdown)$/i, '')
+      .toLowerCase();
+    if (!byDisplayName.has(displayName)) byDisplayName.set(displayName, []);
+    byDisplayName.get(displayName).push(f);
+  }
+
+  for (const group of byDisplayName.values()) {
+    if (group.length < 2) continue;
+    const dirPartsList = group.map((f) => {
+      const parts = String(f.path || '').split(/[/\\]/).filter(Boolean);
+      parts.pop(); // remove filename
+      return parts;
+    });
+    const maxLen = Math.max(1, ...dirPartsList.map((p) => p.length));
+    let depth = 1;
+    while (depth < maxLen) {
+      const seen = new Set(dirPartsList.map((p) => p.slice(-depth).join('/')));
+      if (seen.size === group.length) break;
+      depth++;
+    }
+    group.forEach((f, idx) => {
+      const parts = dirPartsList[idx];
+      const suffix = parts.slice(-depth).join('/');
+      if (suffix) labels.set(f.path, suffix);
+    });
+  }
+
+  return labels;
+}
+
 export function renderSidebar(state) {
   cancelActiveSidebarDrag();
   const q = ($('#fileFilter')?.value || '').trim().toLowerCase();
   const el = $('#fileList');
+  const singleSec = $('#singleFileSection');
+  const singleListEl = $('#singleFileList');
+  const singleDiv = $('#singleFileDivider');
   const pinnedSec = $('#pinnedSection');
   const pinnedListEl = $('#pinnedList');
   const pinnedCountEl = $('#pinnedCount');
@@ -302,17 +355,65 @@ export function renderSidebar(state) {
 
   const workspaces = getWorkspaceEntries(state);
   const pinnedEntries = Array.isArray(state.prefs?.pinned_dirs) ? state.prefs.pinned_dirs : [];
+  const allSingleFiles = getSingleFileEntries(state);
+  const originLabels = computeFileOriginLabels(allSingleFiles);
+  const visibleSingleFiles = allSingleFiles.filter(
+    (f) =>
+      !q ||
+      (f.name || '').toLowerCase().includes(q) ||
+      (f.path || '').toLowerCase().includes(q)
+  );
+  const hasSingleFiles = visibleSingleFiles.length > 0;
+
+  if (singleSec && singleListEl) {
+    if (hasSingleFiles) {
+      singleListEl.innerHTML = visibleSingleFiles
+        .map((f) => {
+          const name = f.name || f.path.split(/[/\\]/).pop() || f.path;
+          const isActive = state.isSingleFile && f.path === state.rootPath;
+          const fileDrafts = isActive ? state.drafts : state.workspaceDrafts?.get(f.path);
+          const hasDirty = Boolean(fileDrafts && fileDrafts.size > 0);
+          const dirtyDot = hasDirty ? '<span class="f-dirty" title="有未保存修改">●</span>' : '';
+          const origin = originLabels.get(f.path) || '';
+          const originHtml = origin
+            ? `<span class="single-file-origin">${esc(origin)}</span>`
+            : '';
+          return (
+            `<div class="file-item single-file-row${isActive ? ' active' : ''}" data-single-file="1" data-abs-path="${esc(f.path)}" data-ws="${esc(f.path)}" data-path="${esc(name)}" title="${esc(f.path)}">` +
+            FILE_SVG +
+            `<span class="single-file-main"><span class="f-name">${dirtyDot}${esc(name.replace(/\.(md|markdown)$/i, ''))}</span>${originHtml}</span>` +
+            `<button class="single-file-remove" type="button" data-single-remove="${esc(f.path)}" title="移除文件" aria-label="移除文件">×</button>` +
+            `</div>`
+          );
+        })
+        .join('');
+      singleSec.hidden = false;
+    } else {
+      singleListEl.innerHTML = '';
+      singleSec.hidden = true;
+    }
+  }
 
   if (!workspaces.length && !pinnedEntries.length) {
     if (pinnedSec) pinnedSec.hidden = true;
     if (pinnedListEl) pinnedListEl.innerHTML = '';
+    if (singleDiv) singleDiv.hidden = true;
+    singleSec?.classList.remove('has-pinned-below');
     sidebarEl?.classList.remove('all-ws-pinned');
-    el.innerHTML = '<div class="empty">尚未打开文件夹<br>点击右上角添加工作区</div>';
+    el.innerHTML = allSingleFiles.length
+      ? (q && !hasSingleFiles
+          ? '<div class="empty">无匹配工作区或文件</div>'
+          : '<div class="sb-rest-hint">独立文件预览 · 未加载所在目录</div>')
+      : '<div class="empty">尚未打开文件夹<br>点击右上角添加工作区</div>';
     updateSidebarFooter(state);
     return;
   }
 
   const pinnedRes = renderPinnedItems(state, workspaces, q);
+  if (singleDiv) {
+    singleDiv.hidden = pinnedRes.count > 0;
+  }
+  singleSec?.classList.toggle('has-pinned-below', pinnedRes.count > 0);
   if (pinnedSec && pinnedListEl) {
     if (pinnedRes.count > 0) {
       pinnedListEl.innerHTML = pinnedRes.html;
@@ -387,7 +488,7 @@ export function renderSidebar(state) {
     el.innerHTML = html;
   } else if (!q && unpinnedWorkspaces.length === 0 && pinnedRes.count > 0) {
     el.innerHTML = '<div class="sb-rest-hint">未置顶的工作区将显示在此处</div>';
-  } else if (q && pinnedRes.count > 0) {
+  } else if (q && (pinnedRes.count > 0 || hasSingleFiles)) {
     el.innerHTML = '';
   } else {
     el.innerHTML = '<div class="empty">无匹配工作区或文件</div>';
@@ -414,17 +515,23 @@ export function updateSidebarSelection(state) {
   if (!sbEl) return;
   const items = sbEl.querySelectorAll('.file-item');
   for (const item of items) {
-    const match = item.dataset.ws === state.rootPath && item.dataset.path === state.currentPath;
+    const isSingle = item.dataset.singleFile === '1';
+    const match = isSingle
+      ? state.isSingleFile && item.dataset.absPath === state.rootPath
+      : !state.isSingleFile &&
+        item.dataset.ws === state.rootPath &&
+        item.dataset.path === state.currentPath;
     item.classList.toggle('active', match);
   }
   const wsRoots = sbEl.querySelectorAll('.ws-root');
   for (const wsEl of wsRoots) {
-    wsEl.classList.toggle('active', wsEl.dataset.wsPath === state.rootPath);
+    wsEl.classList.toggle('active', !state.isSingleFile && wsEl.dataset.wsPath === state.rootPath);
   }
   const pinnedDirs = sbEl.querySelectorAll('.pinned-dir-root');
   for (const dirEl of pinnedDirs) {
     const dirPath = dirEl.dataset.dir || '';
     const match =
+      !state.isSingleFile &&
       dirEl.dataset.ws === state.rootPath &&
       Boolean(dirPath && state.currentPath && state.currentPath.startsWith(dirPath + '/'));
     dirEl.classList.toggle('active', match);
@@ -478,7 +585,11 @@ export function updateSidebarFooter(state) {
   const countEl = $('#sbCount');
   const statusEl = $('#sbStatus');
   if (countEl) {
-    countEl.textContent = state.rootPath ? `${state.files.length} 篇文档` : '点击工作区展开';
+    if (state.isSingleFile && state.rootPath) {
+      countEl.textContent = '文件预览';
+    } else {
+      countEl.textContent = state.rootPath ? `${state.files.length} 篇文档` : '点击工作区展开';
+    }
   }
   if (statusEl) {
     let dirtyCount = 0;

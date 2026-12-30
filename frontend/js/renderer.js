@@ -237,8 +237,8 @@ export function chip(text) {
   return `<span class="chip">${esc(text)}</span>`;
 }
 
-export function updateDocHeader(entry, text, art, rootName = '') {
-  const dirLabel = entry.dir || rootName;
+export function updateDocHeader(entry, text, art, rootName = '', isSingleFile = false) {
+  const dirLabel = isSingleFile ? '文件' : (entry.dir || rootName);
   const crumbDir = $('#crumbDir');
   const crumbSep = $('#crumbSep');
   if (crumbDir && crumbSep) {

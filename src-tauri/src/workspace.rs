@@ -25,6 +25,7 @@ pub struct WorkspaceSnapshot {
     pub root_path: String,
     pub files: Vec<DocEntry>,
     pub initial_file: Option<String>,
+    pub is_single_file: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -39,6 +40,7 @@ pub struct DocContent {
 #[derive(Debug, Clone)]
 pub struct WorkspaceState {
     pub canonical_root: PathBuf,
+    pub single_file: Option<PathBuf>,
     pub files: Vec<DocEntry>,
 }
 
@@ -47,15 +49,60 @@ pub struct WorkspaceRegistry {
     workspaces: RwLock<HashMap<String, WorkspaceState>>,
 }
 
-pub fn scan_workspace_snapshot(input_path: &Path) -> Result<(PathBuf, WorkspaceSnapshot), AppError> {
-    let (root, initial_file_abs) = resolve_workspace_input(input_path)?;
-    let canonical_root = fs::canonicalize(&root)
-        .map_err(|_| AppError::PathNotFound(root.display().to_string()))?;
+pub fn scan_workspace_snapshot(
+    input_path: &Path,
+) -> Result<(PathBuf, Option<PathBuf>, WorkspaceSnapshot), AppError> {
+    if !input_path.exists() {
+        return Err(AppError::PathNotFound(input_path.display().to_string()));
+    }
+
+    if input_path.is_file() {
+        if !is_markdown_file(input_path) {
+            return Err(AppError::InvalidPath(
+                "仅支持打开 Markdown 文件 (.md / .markdown)".to_string(),
+            ));
+        }
+        let canonical_file = fs::canonicalize(input_path)
+            .map_err(|_| AppError::PathNotFound(input_path.display().to_string()))?;
+        let canonical_root = canonical_file
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let name = canonical_file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| display_path(&canonical_file));
+        let (size, modified_ms) = match fs::metadata(&canonical_file) {
+            Ok(m) => (m.len(), modified_millis(&m)),
+            Err(_) => (0, 0),
+        };
+        let entry = DocEntry {
+            rel_path: name.clone(),
+            name: name.clone(),
+            dir: String::new(),
+            size,
+            modified_ms,
+        };
+        let snapshot = WorkspaceSnapshot {
+            root_name: name.clone(),
+            root_path: display_path(&canonical_file),
+            files: vec![entry],
+            initial_file: Some(name),
+            is_single_file: true,
+        };
+        return Ok((canonical_root, Some(canonical_file), snapshot));
+    }
+
+    if !input_path.is_dir() {
+        return Err(AppError::InvalidPath(input_path.display().to_string()));
+    }
+
+    let canonical_root = fs::canonicalize(input_path)
+        .map_err(|_| AppError::PathNotFound(input_path.display().to_string()))?;
 
     let files = scan_markdown_files(&canonical_root)?;
-    let initial_file = initial_file_abs
-        .and_then(|abs| fs::canonicalize(abs).ok())
-        .and_then(|canon_file| canon_file.strip_prefix(&canonical_root).ok().map(to_posix_rel));
 
     let root_name = canonical_root
         .file_name()
@@ -67,21 +114,23 @@ pub fn scan_workspace_snapshot(input_path: &Path) -> Result<(PathBuf, WorkspaceS
         root_name,
         root_path: display_path(&canonical_root),
         files,
-        initial_file,
+        initial_file: None,
+        is_single_file: false,
     };
 
-    Ok((canonical_root, snapshot))
+    Ok((canonical_root, None, snapshot))
 }
 
 impl WorkspaceRegistry {
     pub fn open(&self, window_label: &str, input_path: &Path) -> Result<WorkspaceSnapshot, AppError> {
-        let (canonical_root, snapshot) = scan_workspace_snapshot(input_path)?;
+        let (canonical_root, single_file, snapshot) = scan_workspace_snapshot(input_path)?;
 
         let mut guard = self.workspaces.write().expect("workspace lock poisoned");
         guard.insert(
             window_label.to_string(),
             WorkspaceState {
                 canonical_root,
+                single_file,
                 files: snapshot.files.clone(),
             },
         );
@@ -90,8 +139,19 @@ impl WorkspaceRegistry {
     }
 
     pub fn read_doc(&self, window_label: &str, rel_path: &str) -> Result<DocContent, AppError> {
-        let canonical_root = self.canonical_root(window_label)?;
+        let (canonical_root, single_file) = {
+            let guard = self.workspaces.read().expect("workspace lock poisoned");
+            let ws = guard.get(window_label).ok_or(AppError::WorkspaceNotOpen)?;
+            (ws.canonical_root.clone(), ws.single_file.clone())
+        };
         let target = resolve_safe_path(&canonical_root, rel_path)?;
+        if let Some(ref sf) = single_file {
+            if &target != sf {
+                return Err(AppError::InvalidPath(
+                    "独立文件模式下仅允许读取当前打开的文件".to_string(),
+                ));
+            }
+        }
         if !target.is_file() {
             return Err(AppError::PathNotFound(rel_path.to_string()));
         }
@@ -118,8 +178,19 @@ impl WorkspaceRegistry {
         rel_path: &str,
         text: &str,
     ) -> Result<DocContent, AppError> {
-        let canonical_root = self.canonical_root(window_label)?;
+        let (canonical_root, single_file) = {
+            let guard = self.workspaces.read().expect("workspace lock poisoned");
+            let ws = guard.get(window_label).ok_or(AppError::WorkspaceNotOpen)?;
+            (ws.canonical_root.clone(), ws.single_file.clone())
+        };
         let target = resolve_safe_path(&canonical_root, rel_path)?;
+        if let Some(ref sf) = single_file {
+            if &target != sf {
+                return Err(AppError::InvalidPath(
+                    "独立文件模式下仅允许保存当前打开的文件".to_string(),
+                ));
+            }
+        }
         if !target.is_file() || !is_markdown_file(&target) {
             return Err(AppError::InvalidPath(format!(
                 "仅允许保存工作区内的 Markdown 文件: {rel_path}"
@@ -165,6 +236,56 @@ impl WorkspaceRegistry {
             .ok_or(AppError::WorkspaceNotOpen)
     }
 
+    pub fn single_file(&self, window_label: &str) -> Option<PathBuf> {
+        let guard = self.workspaces.read().expect("workspace lock poisoned");
+        guard.get(window_label).and_then(|w| w.single_file.clone())
+    }
+
+    pub fn apply_single_file_update(
+        &self,
+        window_label: &str,
+        canonical_file: &Path,
+        next_entry: Option<DocEntry>,
+    ) -> Option<RescanDiff> {
+        let mut guard = self.workspaces.write().expect("workspace lock poisoned");
+        let ws = guard.get_mut(window_label)?;
+        if ws.single_file.as_deref() != Some(canonical_file) {
+            return None;
+        }
+
+        let old_entry = ws.files.first().cloned();
+        let mut modified_paths = HashSet::new();
+        let mut added_paths = HashSet::new();
+        let mut tree_changed = false;
+
+        let new_files = match (old_entry, next_entry) {
+            (Some(old), Some(new)) => {
+                if old.modified_ms != new.modified_ms || old.size != new.size {
+                    modified_paths.insert(new.rel_path.clone());
+                }
+                vec![new]
+            }
+            (None, Some(new)) => {
+                tree_changed = true;
+                added_paths.insert(new.rel_path.clone());
+                vec![new]
+            }
+            (Some(_), None) => {
+                tree_changed = true;
+                Vec::new()
+            }
+            (None, None) => Vec::new(),
+        };
+
+        ws.files = new_files.clone();
+        Some(RescanDiff {
+            tree_changed,
+            files: new_files,
+            added_paths,
+            modified_paths,
+        })
+    }
+
     pub fn has_workspace(&self, window_label: &str) -> bool {
         let guard = self.workspaces.read().expect("workspace lock poisoned");
         guard.contains_key(window_label)
@@ -183,7 +304,7 @@ impl WorkspaceRegistry {
     ) -> Option<RescanDiff> {
         let mut guard = self.workspaces.write().expect("workspace lock poisoned");
         let ws = guard.get_mut(window_label)?;
-        if ws.canonical_root != canonical_root {
+        if ws.single_file.is_some() || ws.canonical_root != canonical_root {
             return None;
         }
 
@@ -263,22 +384,22 @@ pub fn image_mime_for_path(path: &Path) -> Option<&'static str> {
     }
 }
 
-fn resolve_workspace_input(input: &Path) -> Result<(PathBuf, Option<PathBuf>), AppError> {
-    if !input.exists() {
-        return Err(AppError::PathNotFound(input.display().to_string()));
+pub fn stat_single_doc(canonical_file: &Path) -> Option<DocEntry> {
+    if !canonical_file.is_file() {
+        return None;
     }
-    if input.is_dir() {
-        return Ok((input.to_path_buf(), None));
-    }
-    if input.is_file() {
-        let parent = input
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf();
-        return Ok((parent, Some(input.to_path_buf())));
-    }
-    Err(AppError::InvalidPath(input.display().to_string()))
+    let name = canonical_file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())?;
+    let meta = fs::metadata(canonical_file).ok()?;
+    Some(DocEntry {
+        rel_path: name.clone(),
+        name,
+        dir: String::new(),
+        size: meta.len(),
+        modified_ms: modified_millis(&meta),
+    })
 }
 
 pub fn scan_markdown_files(canonical_root: &Path) -> Result<Vec<DocEntry>, AppError> {
@@ -458,18 +579,33 @@ mod tests {
     }
 
     #[test]
-    fn opens_single_file_with_parent_workspace() {
+    fn opens_single_file_without_loading_parent_folder() {
         let root = make_temp_dir("single");
+        fs::create_dir_all(root.join("sub")).unwrap();
         let file = root.join("spec.md");
         fs::write(&file, "# Spec").unwrap();
+        fs::write(root.join("other.md"), "# Other").unwrap();
+        fs::write(root.join("sub/nested.md"), "# Nested").unwrap();
+        fs::write(root.join("plain.txt"), "plain").unwrap();
 
         let reg = WorkspaceRegistry::default();
+        assert!(reg.open("main", &root.join("plain.txt")).is_err());
+
         let snap = reg.open("main", &file).unwrap();
+        assert!(snap.is_single_file);
+        assert_eq!(snap.root_name, "spec.md");
+        assert_eq!(
+            snap.root_path,
+            display_path(&fs::canonicalize(&file).unwrap())
+        );
         assert_eq!(snap.initial_file.as_deref(), Some("spec.md"));
         assert_eq!(snap.files.len(), 1);
+        assert_eq!(snap.files[0].rel_path, "spec.md");
 
         let doc = reg.read_doc("main", "spec.md").unwrap();
         assert_eq!(doc.text, "# Spec");
+        assert!(reg.read_doc("main", "other.md").is_err());
+        assert!(reg.save_doc("main", "other.md", "# Hacked").is_err());
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::AppError;
 
 const MAX_RECENT_WORKSPACES: usize = 20;
+const MAX_RECENT_FILES: usize = 30;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -16,6 +17,14 @@ pub struct RecentWorkspace {
     pub path: String,
     pub name: String,
     pub last_file: Option<String>,
+    pub last_opened_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecentFile {
+    pub path: String,
+    pub name: String,
     pub last_opened_ms: u64,
 }
 
@@ -47,6 +56,10 @@ pub struct UserPreferences {
     pub outline_width: u32,
     pub recent_workspaces: Vec<RecentWorkspace>,
     #[serde(default)]
+    pub open_files: Vec<RecentFile>,
+    #[serde(default)]
+    pub recent_files: Vec<RecentFile>,
+    #[serde(default)]
     pub folder_orders: HashMap<String, Vec<String>>,
     #[serde(default)]
     pub pinned_dirs: Vec<PinnedDirectory>,
@@ -61,6 +74,8 @@ impl Default for UserPreferences {
             sidebar_width: default_sidebar_width(),
             outline_width: default_outline_width(),
             recent_workspaces: Vec::new(),
+            open_files: Vec::new(),
+            recent_files: Vec::new(),
             folder_orders: HashMap::new(),
             pinned_dirs: Vec::new(),
         }
@@ -131,6 +146,74 @@ impl ConfigStore {
             guard.recent_workspaces.retain(|w| w.path != path);
             guard.folder_orders.retain(|k, _| !k.starts_with(&prefix));
             guard.pinned_dirs.retain(|p| p.ws_path != path);
+            guard.clone()
+        };
+        self.persist()?;
+        Ok(snapshot)
+    }
+
+    pub fn record_recent_file(&self, path: &str, name: &str) -> Result<(), AppError> {
+        let now = now_millis();
+        {
+            let mut guard = self.prefs.write().expect("config lock poisoned");
+            // Keep open_files order stable if already present in sidebar; prepend if newly added
+            if let Some(existing) = guard.open_files.iter_mut().find(|f| f.path == path) {
+                existing.name = name.to_string();
+                existing.last_opened_ms = now;
+            } else {
+                guard.open_files.insert(
+                    0,
+                    RecentFile {
+                        path: path.to_string(),
+                        name: name.to_string(),
+                        last_opened_ms: now,
+                    },
+                );
+                guard.open_files.truncate(MAX_RECENT_FILES);
+            }
+
+            // Always move to top of recent_files history for the welcome screen
+            guard.recent_files.retain(|f| f.path != path);
+            guard.recent_files.insert(
+                0,
+                RecentFile {
+                    path: path.to_string(),
+                    name: name.to_string(),
+                    last_opened_ms: now,
+                },
+            );
+            guard.recent_files.truncate(MAX_RECENT_FILES);
+        }
+        self.persist()
+    }
+
+    pub fn remove_recent_file(&self, path: &str) -> Result<UserPreferences, AppError> {
+        // Only remove from sidebar's open_files list; keep home page recent_files history intact
+        let snapshot = {
+            let mut guard = self.prefs.write().expect("config lock poisoned");
+            guard.open_files.retain(|f| f.path != path);
+            guard.clone()
+        };
+        self.persist()?;
+        Ok(snapshot)
+    }
+
+    pub fn clear_recent_files(&self) -> Result<UserPreferences, AppError> {
+        let snapshot = {
+            let mut guard = self.prefs.write().expect("config lock poisoned");
+            guard.recent_files.clear();
+            guard.clone()
+        };
+        self.persist()?;
+        Ok(snapshot)
+    }
+
+    pub fn clear_recent_workspaces(&self) -> Result<UserPreferences, AppError> {
+        let snapshot = {
+            let mut guard = self.prefs.write().expect("config lock poisoned");
+            guard.recent_workspaces.clear();
+            guard.folder_orders.clear();
+            guard.pinned_dirs.clear();
             guard.clone()
         };
         self.persist()?;
@@ -353,6 +436,31 @@ mod tests {
 
         let after_rm_c = reloaded.remove_recent_workspace("/tmp/ws_c").unwrap();
         assert!(after_rm_c.pinned_dirs.is_empty());
+
+        reloaded
+            .record_recent_file("/tmp/dir_a/README.md", "README.md")
+            .unwrap();
+        reloaded
+            .record_recent_file("/tmp/dir_b/README.md", "README.md")
+            .unwrap();
+        assert_eq!(reloaded.get().open_files.len(), 2);
+        assert_eq!(reloaded.get().recent_files.len(), 2);
+        let after_rm_file = reloaded
+            .remove_recent_file("/tmp/dir_a/README.md")
+            .unwrap();
+        assert_eq!(after_rm_file.open_files.len(), 1);
+        assert_eq!(after_rm_file.open_files[0].path, "/tmp/dir_b/README.md");
+        // Removing from sidebar keeps welcome recent_files history intact
+        assert_eq!(after_rm_file.recent_files.len(), 2);
+
+        let after_clear_files = reloaded.clear_recent_files().unwrap();
+        assert!(after_clear_files.recent_files.is_empty());
+        assert_eq!(after_clear_files.open_files.len(), 1);
+
+        let after_clear_ws = reloaded.clear_recent_workspaces().unwrap();
+        assert!(after_clear_ws.recent_workspaces.is_empty());
+        assert!(after_clear_ws.folder_orders.is_empty());
+        assert!(after_clear_ws.pinned_dirs.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }

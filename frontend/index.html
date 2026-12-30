@@ -20,7 +20,7 @@
               <path d="M4.5 10L8 13.2 11.5 10"/>
             </svg>
           </button>
-          <button id="openFolderBtn" class="icon-btn" type="button" title="打开文件夹 (Cmd/Ctrl+O)" aria-label="打开文件夹">
+          <button id="openFolderBtn" class="icon-btn" type="button" title="打开文件夹或 Markdown 文件 (Cmd/Ctrl+O)" aria-label="打开文件夹或文件">
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
               <path d="M1.8 4.2A1.2 1.2 0 013 3h2.8l1.2 1.4H13a1.2 1.2 0 011.2 1.2v6.2A1.2 1.2 0 0113 13H3a1.2 1.2 0 01-1.2-1.2V4.2z"/>
               <path d="M8 6.8v3.6M6.2 8.6h3.6"/>
@@ -31,6 +31,20 @@
 
       <div class="sb-filter">
         <input id="fileFilter" type="search" placeholder="筛选文件名…">
+      </div>
+
+      <div id="singleFileSection" class="sb-single-section" hidden>
+        <div class="sb-sec-divider" aria-hidden="true">
+          <span class="sb-div-line left"></span>
+          <span class="sb-div-label">文件</span>
+          <span class="sb-div-line right"></span>
+        </div>
+        <div id="singleFileList" class="sb-single-list"></div>
+        <div id="singleFileDivider" class="sb-pinned-divider" aria-hidden="true">
+          <span class="sb-div-line left"></span>
+          <span class="sb-div-label">工作区</span>
+          <span class="sb-div-line right"></span>
+        </div>
       </div>
 
       <div id="pinnedSection" class="sb-pinned-section" hidden>
@@ -201,6 +215,12 @@
               <button id="rtLinkOpen" class="btn small" type="button" hidden>打开</button>
               <button id="rtLinkRemove" class="btn small" type="button" hidden>移除</button>
             </div>
+            <button id="closeDocBtn" class="rt-close-btn" type="button" title="关闭当前文档并返回首页" aria-label="关闭当前文档并返回首页">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                <path d="M4 4l8 8M12 4l-8 8"/>
+              </svg>
+              <span>关闭</span>
+            </button>
           </div>
           <div id="docSearchBar" class="doc-search-bar" hidden>
             <span class="ds-kw" id="dsKeyword"></span>
@@ -368,7 +388,22 @@
     </div>
   </div>
 
-  <div id="dropOverlay"><div class="do-inner">📂 释放以加载文件夹</div></div>
+  <div id="openChoiceMenu" class="ctx-menu sb-ctx-menu" hidden role="menu">
+    <button class="ctx-item sb-ctx-item" type="button" data-open-choice="folder">
+      <span class="ctx-ico" aria-hidden="true">
+        <svg viewBox="0 0 16 16" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M1.8 4.2A1.2 1.2 0 013 3h3l1.3 1.5H13A1.2 1.2 0 0114.2 5.7v6.1A1.2 1.2 0 0113 13H3a1.2 1.2 0 01-1.2-1.2V4.2z"/></svg>
+      </span>
+      <span class="ctx-label">打开文件夹（工作区）</span>
+    </button>
+    <button class="ctx-item sb-ctx-item" type="button" data-open-choice="file">
+      <span class="ctx-ico" aria-hidden="true">
+        <svg viewBox="0 0 16 16" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.2h5.2L12.5 5.5v8.3a1 1 0 01-1 1h-7.5a1 1 0 01-1-1V3.2a1 1 0 011-1z"/><path d="M9 2.4v3.3h3.3"/></svg>
+      </span>
+      <span class="ctx-label">打开 Markdown 文件</span>
+    </button>
+  </div>
+
+  <div id="dropOverlay"><div class="do-inner">📂 释放以打开文件夹或 Markdown 文件</div></div>
   <div id="toast"></div>
 
   <script src="./vendor/marked.min.js"></script>

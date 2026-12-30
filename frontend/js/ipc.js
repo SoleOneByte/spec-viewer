@@ -10,6 +10,10 @@ export async function invokeCmd(cmd, args = {}) {
   return tauri.core.invoke(cmd, args);
 }
 
+export async function pickOpenTarget() {
+  return invokeCmd('pick_open_target');
+}
+
 export async function pickDirectory() {
   const tauri = getTauri();
   if (!tauri?.dialog?.open) {
@@ -19,6 +23,25 @@ export async function pickDirectory() {
     directory: true,
     multiple: false,
     title: '选择 Markdown 文档目录',
+  });
+  return Array.isArray(selected) ? selected[0] || null : selected;
+}
+
+export async function pickMarkdownFile() {
+  const tauri = getTauri();
+  if (!tauri?.dialog?.open) {
+    throw new Error('系统文件选择插件未就绪');
+  }
+  const selected = await tauri.dialog.open({
+    directory: false,
+    multiple: false,
+    title: '选择 Markdown 文件（独立预览）',
+    filters: [
+      {
+        name: 'Markdown 文档',
+        extensions: ['md', 'markdown'],
+      },
+    ],
   });
   return Array.isArray(selected) ? selected[0] || null : selected;
 }
@@ -177,6 +200,18 @@ export async function savePreferences(prefs) {
 
 export async function removeRecentWorkspace(path) {
   return invokeCmd('remove_recent_workspace', { path });
+}
+
+export async function removeRecentFile(path) {
+  return invokeCmd('remove_recent_file', { path });
+}
+
+export async function clearRecentFiles() {
+  return invokeCmd('clear_recent_files');
+}
+
+export async function clearRecentWorkspaces() {
+  return invokeCmd('clear_recent_workspaces');
 }
 
 export async function reorderRecentWorkspaces(orderedPaths) {
