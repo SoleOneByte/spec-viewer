@@ -180,9 +180,11 @@ function findTargetHeadingEntry(entries, anchor, allIdx) {
 
   return (
     entries.find((e) => e.slug === raw || e.el.id === raw) ||
-    entries.find((e) => e.text === raw || e.text === stripped) ||
+    entries.find((e) => e.text === raw || (stripped && e.text === stripped)) ||
     entries.find((e) => e.slug === needleSlug) ||
-    entries.find((e) => e.text.includes(stripped) || stripped.includes(e.text)) ||
+    (stripped
+      ? entries.find((e) => e.text && (e.text.includes(stripped) || stripped.includes(e.text)))
+      : null) ||
     null
   );
 }

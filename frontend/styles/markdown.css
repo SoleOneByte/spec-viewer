@@ -387,6 +387,18 @@ article.md .ProseMirror p.is-editor-empty:first-child::before {
     --row-alt: #fafbfd;
     --inline-bg: #f1f3f7;
     --inline-c: #c2255c;
+    --code-bg: #f6f8fa;
+    --code-text: #181c24;
+  }
+  .md pre {
+    background: #f6f8fa !important;
+    color: #181c24 !important;
+    border: 1px solid #d4d9e2 !important;
+  }
+  .md pre code,
+  .md pre [class^="sy-"],
+  .md pre [class*=" sy-"] {
+    color: #181c24 !important;
   }
   html, body {
     height: auto !important;
@@ -397,9 +409,13 @@ article.md .ProseMirror p.is-editor-empty:first-child::before {
     print-color-adjust: exact;
   }
   #app, #main, #workspaceBody, .doc-col { display: block; height: auto; overflow: visible; background: #ffffff !important; }
-  #sidebar, .titlebar, .rich-toolbar, #outline, #backTop, #toast, #dropOverlay,
-  .code-copy, .tbl-copy, .h-anchor, .editor-bar, .split-left, .split-resizer,
-  .pop, .search-mask, .code-node-bar, .anchor-flash-box { display: none !important; }
+  #sidebar, #sbResizer, #olResizer, .pane-resizer, .titlebar, .rich-toolbar,
+  #outline, #backTop, #toast, #dropOverlay, .code-copy, .tbl-copy, .h-anchor,
+  .editor-bar, .split-left, .split-resizer, .pop, .search-mask, .code-node-bar,
+  .mermaid-src-editor, .anchor-flash-box, .doc-search-bar, .doc-search-layer,
+  .cm-drawer, .cm-add-btn, .cm-composer, .doc-comment-layer, .ctx-menu {
+    display: none !important;
+  }
   #content, #content.is-editor-mode, .split-pane, .split-right {
     display: block !important;
     height: auto !important;

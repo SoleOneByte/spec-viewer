@@ -47,36 +47,42 @@ pub struct WorkspaceRegistry {
     workspaces: RwLock<HashMap<String, WorkspaceState>>,
 }
 
+pub fn scan_workspace_snapshot(input_path: &Path) -> Result<(PathBuf, WorkspaceSnapshot), AppError> {
+    let (root, initial_file_abs) = resolve_workspace_input(input_path)?;
+    let canonical_root = fs::canonicalize(&root)
+        .map_err(|_| AppError::PathNotFound(root.display().to_string()))?;
+
+    let files = scan_markdown_files(&canonical_root)?;
+    let initial_file = initial_file_abs
+        .and_then(|abs| fs::canonicalize(abs).ok())
+        .and_then(|canon_file| canon_file.strip_prefix(&canonical_root).ok().map(to_posix_rel));
+
+    let root_name = canonical_root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| display_path(&canonical_root));
+
+    let snapshot = WorkspaceSnapshot {
+        root_name,
+        root_path: display_path(&canonical_root),
+        files,
+        initial_file,
+    };
+
+    Ok((canonical_root, snapshot))
+}
+
 impl WorkspaceRegistry {
     pub fn open(&self, window_label: &str, input_path: &Path) -> Result<WorkspaceSnapshot, AppError> {
-        let (root, initial_file_abs) = resolve_workspace_input(input_path)?;
-        let canonical_root = fs::canonicalize(&root)
-            .map_err(|_| AppError::PathNotFound(root.display().to_string()))?;
-
-        let files = scan_markdown_files(&canonical_root)?;
-        let initial_file = initial_file_abs
-            .and_then(|abs| fs::canonicalize(abs).ok())
-            .and_then(|canon_file| canon_file.strip_prefix(&canonical_root).ok().map(to_posix_rel));
-
-        let root_name = canonical_root
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| display_path(&canonical_root));
-
-        let snapshot = WorkspaceSnapshot {
-            root_name,
-            root_path: display_path(&canonical_root),
-            files: files.clone(),
-            initial_file,
-        };
+        let (canonical_root, snapshot) = scan_workspace_snapshot(input_path)?;
 
         let mut guard = self.workspaces.write().expect("workspace lock poisoned");
         guard.insert(
             window_label.to_string(),
             WorkspaceState {
                 canonical_root,
-                files,
+                files: snapshot.files.clone(),
             },
         );
 
@@ -392,6 +398,9 @@ pub fn display_path(path: &Path) -> String {
     let s = path.to_string_lossy();
     #[cfg(windows)]
     {
+        if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{unc}");
+        }
         if let Some(stripped) = s.strip_prefix(r"\\?\") {
             return stripped.to_string();
         }

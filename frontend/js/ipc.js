@@ -55,6 +55,18 @@ export async function pickSaveHtmlPath(defaultPath) {
   });
 }
 
+export async function pickSavePdfPath(defaultPath) {
+  const tauri = getTauri();
+  if (!tauri?.dialog?.save) {
+    throw new Error('系统保存弹窗插件未就绪');
+  }
+  return tauri.dialog.save({
+    defaultPath,
+    title: '导出为PDF',
+    filters: [{ name: 'PDF 文档', extensions: ['pdf'] }],
+  });
+}
+
 export async function pickSaveReviewPath(defaultPath) {
   const tauri = getTauri();
   if (!tauri?.dialog?.save) {
@@ -79,15 +91,29 @@ export async function openExternalUrl(url) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+export async function revealInFileManager(path) {
+  const tauri = getTauri();
+  if (!tauri?.opener?.revealItemInDir) {
+    throw new Error('系统文件管理器插件未就绪');
+  }
+  await tauri.opener.revealItemInDir(path);
+}
+
 export async function writeClipboard(text) {
   const tauri = getTauri();
   if (tauri?.clipboardManager?.writeText) {
-    await tauri.clipboardManager.writeText(text);
-    return true;
+    try {
+      await tauri.clipboardManager.writeText(text);
+      return true;
+    } catch (err) {
+      console.warn('tauri clipboard writeText failed, trying web fallback', err);
+    }
   }
   if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return true;
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {}
   }
   return false;
 }
@@ -95,16 +121,30 @@ export async function writeClipboard(text) {
 export async function readClipboard() {
   const tauri = getTauri();
   if (tauri?.clipboardManager?.readText) {
-    return (await tauri.clipboardManager.readText()) || '';
+    try {
+      return (await tauri.clipboardManager.readText()) || '';
+    } catch (err) {
+      console.warn('tauri clipboard readText failed, trying web fallback', err);
+    }
   }
   if (navigator.clipboard?.readText) {
-    return (await navigator.clipboard.readText()) || '';
+    try {
+      return (await navigator.clipboard.readText()) || '';
+    } catch {}
   }
   return '';
 }
 
+export async function scanWorkspace(path) {
+  return invokeCmd('scan_workspace', { path });
+}
+
 export async function openWorkspace(path) {
   return invokeCmd('open_workspace', { path });
+}
+
+export async function closeWorkspace() {
+  return invokeCmd('close_workspace');
 }
 
 export async function readDoc(relPath) {
@@ -139,6 +179,22 @@ export async function removeRecentWorkspace(path) {
   return invokeCmd('remove_recent_workspace', { path });
 }
 
+export async function reorderRecentWorkspaces(orderedPaths) {
+  return invokeCmd('reorder_recent_workspaces', { orderedPaths });
+}
+
+export async function saveFolderOrder(key, orderedDirs) {
+  return invokeCmd('save_folder_order', { key, orderedDirs });
+}
+
+export async function togglePinnedDir(entry) {
+  return invokeCmd('toggle_pinned_dir', { entry });
+}
+
+export async function reorderPinnedDirs(ordered) {
+  return invokeCmd('reorder_pinned_dirs', { ordered });
+}
+
 export async function takeStartupPath() {
   return invokeCmd('take_startup_path');
 }
@@ -153,6 +209,10 @@ export async function readAssetDataUrl(relPath) {
 
 export async function exportHtml(targetPath, htmlContent) {
   return invokeCmd('export_html', { targetPath, htmlContent });
+}
+
+export async function exportPdf(targetPath) {
+  return invokeCmd('export_pdf', { targetPath });
 }
 
 export async function printDoc() {

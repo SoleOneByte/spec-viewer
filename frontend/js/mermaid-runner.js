@@ -1,6 +1,8 @@
 import { $$ } from './utils.js';
 
 let mmdSeq = 0;
+let renderQueue = Promise.resolve();
+let lastInitTheme = null;
 
 export function hasMermaid() {
   return typeof window.mermaid !== 'undefined';
@@ -11,33 +13,73 @@ export function isMermaidPre(pre) {
   return !!code && /(?:^|\s)language-mermaid(?:\s|$)/.test(code.className || '');
 }
 
-function initMermaid() {
-  if (!hasMermaid()) return;
+function resolveMermaidTheme(themeOverride = null) {
+  if (themeOverride === 'dark') return 'dark';
+  if (themeOverride === 'light' || themeOverride === 'default') return 'default';
   const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+  return dark ? 'dark' : 'default';
+}
+
+function ensureMermaidInit(theme) {
+  if (!hasMermaid()) return;
+  if (lastInitTheme === theme) return;
+  lastInitTheme = theme;
   window.mermaid.initialize({
     startOnLoad: false,
     securityLevel: 'strict',
-    theme: dark ? 'dark' : 'default',
-    fontFamily: '-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif',
+    theme,
+    fontFamily:
+      '-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif',
     flowchart: { useMaxWidth: true, htmlLabels: true, curve: 'basis' },
   });
 }
 
-export async function renderMermaidBlocks(root) {
-  if (!hasMermaid()) return;
+function cleanupMermaidTemp(id) {
+  const orphan = document.getElementById(`d${id}`);
+  if (orphan && orphan.parentElement === document.body) {
+    orphan.remove();
+  }
+}
+
+/**
+ * Serialize all mermaid.initialize() + mermaid.render() calls so concurrent
+ * blocks never race on Mermaid's shared global state or leave orphan error SVGs.
+ */
+export function renderMermaidSvgSafe(src, themeOverride = null) {
+  if (!hasMermaid()) {
+    return Promise.reject(new Error('Mermaid 未加载'));
+  }
+  const task = renderQueue.then(async () => {
+    const theme = resolveMermaidTheme(themeOverride);
+    ensureMermaidInit(theme);
+    mmdSeq++;
+    const id = `specview-mmd-${mmdSeq}`;
+    try {
+      return await window.mermaid.render(id, src);
+    } finally {
+      cleanupMermaidTemp(id);
+    }
+  });
+  renderQueue = task.then(
+    () => undefined,
+    () => undefined
+  );
+  return task;
+}
+
+export async function renderMermaidBlocks(root, themeOverride = null) {
+  if (!hasMermaid() || !root) return;
   const blocks = $$('pre', root).filter(isMermaidPre);
   if (!blocks.length) return;
 
-  initMermaid();
-
   for (let i = 0; i < blocks.length; i++) {
     const pre = blocks[i];
+    if (!pre.isConnected) return;
     const src = pre.querySelector('code')?.textContent || '';
-    mmdSeq++;
-    const id = 'specview-mmd-' + mmdSeq;
 
     try {
-      const res = await window.mermaid.render(id, src);
+      const res = await renderMermaidSvgSafe(src, themeOverride);
+      if (!pre.isConnected) return;
       const wrap = document.createElement('div');
       wrap.className = 'mermaid-box';
       wrap.setAttribute('data-src', src);
@@ -52,6 +94,7 @@ export async function renderMermaidBlocks(root) {
 
       pre.replaceWith(wrap);
     } catch (err) {
+      if (!pre.isConnected) return;
       console.warn('mermaid render failed', err);
       const div = document.createElement('div');
       div.className = 'mermaid-err';
@@ -62,20 +105,18 @@ export async function renderMermaidBlocks(root) {
   }
 }
 
-export async function rerenderMermaidTheme(root) {
+export async function rerenderMermaidTheme(root, themeOverride = null) {
   if (!hasMermaid() || !root) return;
   const boxes = $$('.mermaid-box[data-src]', root);
   if (!boxes.length) return;
 
-  initMermaid();
-
   for (const box of boxes) {
+    if (!box.isConnected) return;
     const src = box.getAttribute('data-src');
     if (!src) continue;
-    mmdSeq++;
-    const id = 'specview-mmd-' + mmdSeq;
     try {
-      const res = await window.mermaid.render(id, src);
+      const res = await renderMermaidSvgSafe(src, themeOverride);
+      if (!box.isConnected) return;
       const idx = box.getAttribute('data-idx') || '1';
       const total = box.getAttribute('data-total') || '1';
       box.innerHTML = res.svg;

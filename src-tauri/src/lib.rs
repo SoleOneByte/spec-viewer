@@ -14,20 +14,22 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 use tauri::http::{Response, StatusCode};
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use tauri::RunEvent;
 use tauri::{
-    AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent,
 };
 
-use crate::config::{ConfigStore, UserPreferences};
+use crate::config::{ConfigStore, PinnedDirectory, UserPreferences};
 use crate::error::AppError;
-use crate::export::{read_asset_as_data_url, write_exported_html};
+use crate::export::{export_window_to_pdf, read_asset_as_data_url, write_exported_html};
 use crate::highlight::{get_highlight_css, highlight_blocks, CodeBlockInput};
 use crate::search::{execute_search, SearchResponse};
 use crate::watcher::WatcherRegistry;
 use crate::workspace::{
-    display_path, image_mime_for_path, parse_asset_uri_path, resolve_safe_path, DocContent,
-    WorkspaceRegistry, WorkspaceSnapshot,
+    display_path, image_mime_for_path, parse_asset_uri_path, resolve_safe_path,
+    scan_workspace_snapshot, DocContent, WorkspaceRegistry, WorkspaceSnapshot,
 };
 
 static NEXT_WINDOW_ID: AtomicUsize = AtomicUsize::new(1);
@@ -58,6 +60,12 @@ async fn new_window(app: AppHandle, path: Option<String>) -> Result<String, AppE
 }
 
 #[tauri::command]
+async fn scan_workspace(path: String) -> Result<WorkspaceSnapshot, AppError> {
+    let (_canon_root, snapshot) = scan_workspace_snapshot(PathBuf::from(&path).as_path())?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
 async fn open_workspace(
     app: AppHandle,
     window: WebviewWindow,
@@ -80,6 +88,17 @@ async fn open_workspace(
 
     let _ = window.set_title(&format!("{} · Spec 阅读器", snapshot.root_name));
     Ok(snapshot)
+}
+
+#[tauri::command]
+fn close_workspace(
+    window: WebviewWindow,
+    registry: State<'_, WorkspaceRegistry>,
+    watcher_registry: State<'_, WatcherRegistry>,
+) {
+    watcher_registry.stop(window.label());
+    registry.remove(window.label());
+    let _ = window.set_title("Spec 阅读器 · Markdown 研发文档");
 }
 
 #[tauri::command]
@@ -148,6 +167,11 @@ async fn export_html(target_path: String, html_content: String) -> Result<(), Ap
 }
 
 #[tauri::command]
+async fn export_pdf(window: WebviewWindow, target_path: String) -> Result<(), AppError> {
+    export_window_to_pdf(window, PathBuf::from(target_path)).await
+}
+
+#[tauri::command]
 fn print_doc(window: WebviewWindow) -> Result<(), AppError> {
     window
         .print()
@@ -175,6 +199,39 @@ fn remove_recent_workspace(
     config.remove_recent_workspace(&path)
 }
 
+#[tauri::command]
+fn reorder_recent_workspaces(
+    config: State<'_, ConfigStore>,
+    ordered_paths: Vec<String>,
+) -> Result<UserPreferences, AppError> {
+    config.reorder_recent_workspaces(&ordered_paths)
+}
+
+#[tauri::command]
+fn save_folder_order(
+    config: State<'_, ConfigStore>,
+    key: String,
+    ordered_dirs: Vec<String>,
+) -> Result<UserPreferences, AppError> {
+    config.save_folder_order(key, ordered_dirs)
+}
+
+#[tauri::command]
+fn toggle_pinned_dir(
+    config: State<'_, ConfigStore>,
+    entry: PinnedDirectory,
+) -> Result<UserPreferences, AppError> {
+    config.toggle_pinned_dir(entry)
+}
+
+#[tauri::command]
+fn reorder_pinned_dirs(
+    config: State<'_, ConfigStore>,
+    ordered: Vec<PinnedDirectory>,
+) -> Result<UserPreferences, AppError> {
+    config.reorder_pinned_dirs(&ordered)
+}
+
 fn create_viewer_window(app: &AppHandle, path: Option<String>) -> Result<String, AppError> {
     let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
     let label = format!("win-{id}");
@@ -189,6 +246,7 @@ fn create_viewer_window(app: &AppHandle, path: Option<String>) -> Result<String,
         }
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
         .title("Spec 阅读器 · Markdown 研发文档")
         .inner_size(1320.0, 860.0)
@@ -298,11 +356,10 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(WatcherRegistry::default());
 
     let pending = PendingWindowPaths::default();
-    if let Some(cli_arg) = std::env::args_os()
-        .nth(1)
+    let owned_args: Vec<String> = std::env::args_os()
         .map(|s| s.to_string_lossy().into_owned())
-        .filter(|s| !s.starts_with('-'))
-    {
+        .collect();
+    if let Some(cli_arg) = first_cli_path(owned_args.iter().map(|s| s.as_str())) {
         pending
             .0
             .lock()
@@ -363,7 +420,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             take_startup_path,
             new_window,
+            scan_workspace,
             open_workspace,
+            close_workspace,
             read_doc,
             save_doc,
             search_docs,
@@ -371,10 +430,15 @@ pub fn run() {
             highlight_code_blocks,
             read_asset_data_url,
             export_html,
+            export_pdf,
             print_doc,
             get_preferences,
             save_preferences,
-            remove_recent_workspace
+            remove_recent_workspace,
+            reorder_recent_workspaces,
+            save_folder_order,
+            toggle_pinned_dir,
+            reorder_pinned_dirs
         ])
         .build(tauri::generate_context!())
         .expect("error while building spec-viewer");

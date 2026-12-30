@@ -1,7 +1,20 @@
 import { $, $$, esc, resolveRelPath, toast } from './utils.js';
-import { byPath, expandAncestors, resetWorkspaceState, state } from './state.js';
 import {
+  bindWorkspaceMaps,
+  byPath,
+  dirCollapseKey,
+  expandAncestors,
+  folderOrderKey,
+  isDirectoryPinned,
+  pinEntryKey,
+  removeWorkspaceCache,
+  resetWorkspaceState,
+  state,
+} from './state.js';
+import {
+  closeWorkspace,
   exportHtml,
+  exportPdf,
   formatError,
   getHighlightCss,
   getPreferences,
@@ -9,21 +22,27 @@ import {
   openWorkspace,
   pickDirectory,
   pickSaveHtmlPath,
+  pickSavePdfPath,
   printDoc,
   readAssetDataUrl,
   readDoc,
   removeRecentWorkspace,
+  reorderPinnedDirs,
+  reorderRecentWorkspaces,
   saveDoc,
+  saveFolderOrder,
   savePreferences,
+  scanWorkspace,
   subscribeFileDrop,
   subscribeWorkspaceEvents,
   takeStartupPath,
+  togglePinnedDir,
 } from './ipc.js';
 import {
+  createSanitizedArticle,
   decorCode,
   parseMarkdown,
   rewriteLocalImages,
-  sanitize,
   tagHeadings,
   updateDocHeader,
   wrapTables,
@@ -31,18 +50,28 @@ import {
 import { renderMermaidBlocks, rerenderMermaidTheme } from './mermaid-runner.js';
 import { buildOutline, clearOutlineLock, scrollToAnchor, updateSpy } from './outline.js';
 import {
+  getSiblingDirPaths,
+  getWorkspaceEntries,
+  initSidebarDragReorder,
   renderSidebar,
+  reorderRelative,
   updateSidebarDirtyDot,
   updateSidebarFooter,
   updateSidebarSelection,
 } from './sidebar.js';
-import { closeSearchModal, openSearchModal, runSearch } from './search.js';
+import { closeSearchModal, initDocSearchHighlighter, openSearchModal, runSearch } from './search.js';
 import { RichMarkdownController } from './rich-editor.js';
 import { initContextMenu } from './context-menu.js';
 import { initReviewComments } from './comments.js';
 
 const isMac = navigator.platform.toUpperCase().includes('MAC');
 let reviewComments = null;
+let docSearch = null;
+let workspaceLoadSeq = 0;
+let docRenderSeq = 0;
+let splitPreviewSeq = 0;
+const inflightScans = new Map();
+const failedScanWorkspaces = new Set();
 
 function handleLinkNavigation(href) {
   if (!href) return;
@@ -58,7 +87,8 @@ function handleLinkNavigation(href) {
     return;
   }
 
-  const [rawFilePart, rawHashPart = ''] = href.split('#');
+  const [rawBeforeHash, rawHashPart = ''] = href.split('#');
+  const rawFilePart = rawBeforeHash.split('?')[0];
   if (/\.(md|markdown)$/i.test(rawFilePart)) {
     let filePart = rawFilePart;
     try { filePart = decodeURIComponent(filePart); } catch {}
@@ -68,7 +98,7 @@ function handleLinkNavigation(href) {
     const resolved = resolveRelPath(state.currentPath, filePart);
     let target = resolved ? byPath(resolved) : null;
     if (!target) {
-      const base = filePart.split('/').pop();
+      const base = filePart.split(/[/\\]/).pop();
       target = state.files.find((x) => x.name === base) || null;
     }
 
@@ -103,6 +133,7 @@ const richCtrl = new RichMarkdownController({
     const entry = byPath(state.currentPath);
     if (entry) updateDocHeader(entry, mdText, art, state.rootName);
     reviewComments?.refreshOverlays();
+    docSearch?.refresh();
   },
   onNavigateLink: handleLinkNavigation,
 });
@@ -149,6 +180,7 @@ function applyDocWidth(v, skipSave = false) {
   $('#widthVal').textContent = isFill ? '全宽' : val;
   updateSpy();
   reviewComments?.refreshOverlays();
+  docSearch?.refresh();
 }
 
 const DEFAULT_SIDEBAR_WIDTH = 250;
@@ -179,6 +211,7 @@ function applySidebarWidth(px, skipSave = false) {
   state.prefs.sidebar_width = clamped;
   if (!skipSave) persistPrefs();
   reviewComments?.refreshOverlays();
+  docSearch?.refresh();
   return clamped;
 }
 
@@ -188,6 +221,7 @@ function applyOutlineWidth(px, skipSave = false) {
   state.prefs.outline_width = clamped;
   if (!skipSave) persistPrefs();
   reviewComments?.refreshOverlays();
+  docSearch?.refresh();
   return clamped;
 }
 
@@ -285,6 +319,7 @@ function showWelcome(msg = '') {
   resetWorkspaceState();
   reviewComments?.closeAll();
   reviewComments?.loadForWorkspace();
+  docSearch?.clear();
   updateSidebarFooter(state);
   renderSidebar(state);
   $('#outlineNav').innerHTML = '';
@@ -318,7 +353,9 @@ function showWelcome(msg = '') {
     : '';
 
   const mod = isMac ? '⌘' : 'Ctrl+';
+  const shiftMod = isMac ? '⇧⌘' : 'Ctrl+Shift+';
   const kbd = (key) => `<span class="kbd">${mod}${key}</span>`;
+  const shiftKbd = (key) => `<span class="kbd">${shiftMod}${key}</span>`;
 
   $('#content').innerHTML =
     '<div class="welcome-wrap"><div class="welcome">' +
@@ -352,19 +389,24 @@ function showWelcome(msg = '') {
     '<div class="w-section">' +
     '<div class="w-sec-head">快捷键</div>' +
     '<div class="w-shortcuts">' +
+    `<div class="w-sc"><span>打开文件夹</span>${kbd('O')}</div>` +
     `<div class="w-sc"><span>切换预览 / 编辑 / 分屏</span>${kbd('\\')}</div>` +
     `<div class="w-sc"><span>跨文档全文检索</span><span class="w-sc-keys">${kbd('F')}<span class="w-or">/</span><span class="kbd">/</span></span></div>` +
     `<div class="w-sc"><span>保存文档修改</span>${kbd('S')}</div>` +
     `<div class="w-sc"><span>导出独立 HTML</span>${kbd('E')}</div>` +
-    `<div class="w-sc"><span>打印 / 存为 PDF</span>${kbd('P')}</div>` +
+    `<div class="w-sc"><span>导出为PDF</span>${shiftKbd('E')}</div>` +
+    `<div class="w-sc"><span>打印</span>${kbd('P')}</div>` +
     `<div class="w-sc"><span>收起 / 展开侧边栏</span>${kbd('B')}</div>` +
     '</div>' +
     '</div>' +
     '</div></div>';
 }
 
-async function fetchDoc(entry) {
-  const cached = state.docCache.get(entry.rel_path);
+async function fetchDoc(entry, expectedRoot = state.rootPath) {
+  const targetCache = expectedRoot
+    ? state.workspaceDocCaches.get(expectedRoot) || state.docCache
+    : state.docCache;
+  const cached = targetCache.get(entry.rel_path);
   if (cached && cached.modified_ms === entry.modified_ms) {
     return cached;
   }
@@ -376,26 +418,47 @@ async function fetchDoc(entry) {
     html: null,
     lossy_utf8: doc.lossy_utf8,
   };
-  state.docCache.set(entry.rel_path, record);
+  if (expectedRoot && state.workspaceDocCaches.has(expectedRoot)) {
+    state.workspaceDocCaches.get(expectedRoot).set(entry.rel_path, record);
+  } else if (state.rootPath === expectedRoot) {
+    state.docCache.set(entry.rel_path, record);
+  }
   return record;
 }
 
-async function renderArticleInto(container, entry, text, expectedView, anchor = '', restoreScrollTop = null) {
+async function renderArticleInto(
+  container,
+  entry,
+  text,
+  expectedView,
+  anchor = '',
+  restoreScrollTop = null,
+  expectedRoot = state.rootPath,
+  renderToken = null
+) {
   const html = parseToSafeHtml(text);
-  container.innerHTML = `<article class="md">${html}</article>`;
-  const art = $('article.md', container);
-  sanitize(art);
+  const art = createSanitizedArticle(html);
   rewriteLocalImages(art, entry.rel_path);
   tagHeadings(art);
   wrapTables(art);
-  await decorCode(art);
+  container.replaceChildren(art);
 
-  if (state.currentPath !== entry.rel_path || state.view !== expectedView) return;
+  const isStillValid = () =>
+    art.isConnected &&
+    state.rootPath === expectedRoot &&
+    state.currentPath === entry.rel_path &&
+    state.view === expectedView &&
+    (renderToken == null ||
+      (expectedView === 'split' ? renderToken === splitPreviewSeq : renderToken === docRenderSeq));
+
+  await decorCode(art);
+  if (!isStillValid()) return;
 
   buildOutline();
   updateDocHeader(entry, text, art, state.rootName);
   reviewComments?.refreshOverlays();
   reviewComments?.renderDrawer();
+  docSearch?.refresh();
 
   if (restoreScrollTop != null) {
     container.scrollTop = restoreScrollTop;
@@ -403,12 +466,14 @@ async function renderArticleInto(container, entry, text, expectedView, anchor = 
     container.scrollTop = 0;
   }
   if (anchor) {
-    requestAnimationFrame(() => scrollToAnchor(anchor));
+    requestAnimationFrame(() => {
+      if (isStillValid()) scrollToAnchor(anchor);
+    });
   }
   updateSpy();
 
   await renderMermaidBlocks(art);
-  if (state.currentPath === entry.rel_path && state.view === expectedView) {
+  if (isStillValid()) {
     if (anchor) {
       scrollToAnchor(anchor, null, { instant: true, noFlash: true });
     } else if (restoreScrollTop != null) {
@@ -417,16 +482,20 @@ async function renderArticleInto(container, entry, text, expectedView, anchor = 
     updateDocHeader(entry, text, art, state.rootName);
     updateSpy();
     reviewComments?.refreshOverlays();
+    docSearch?.refresh();
   }
 }
 
 async function showDoc(entry, anchor = '', restoreScrollTop = null) {
+  const seq = ++docRenderSeq;
+  const expectedRoot = state.rootPath;
   richCtrl.flushPendingSync();
   clearOutlineLock();
+  reviewComments?.closeAll();
   state.currentPath = entry.rel_path;
   state.view = 'render';
   updateSeg();
-  if ($('#fileList .file-item')) {
+  if ($('#sidebar .file-item')) {
     updateSidebarSelection(state);
   } else {
     renderSidebar(state);
@@ -435,13 +504,22 @@ async function showDoc(entry, anchor = '', restoreScrollTop = null) {
 
   let record;
   try {
-    record = await fetchDoc(entry);
+    record = await fetchDoc(entry, expectedRoot);
   } catch (err) {
-    toast('读取文件失败：' + formatError(err));
+    if (seq === docRenderSeq && state.rootPath === expectedRoot) {
+      toast('读取文件失败：' + formatError(err));
+    }
     return;
   }
 
-  if (state.currentPath !== entry.rel_path || state.view !== 'render') return;
+  if (
+    seq !== docRenderSeq ||
+    state.rootPath !== expectedRoot ||
+    state.currentPath !== entry.rel_path ||
+    state.view !== 'render'
+  ) {
+    return;
+  }
 
   if (record.lossy_utf8) {
     toast('提示：文件包含非 UTF-8 字节，已按容错模式解码');
@@ -459,14 +537,24 @@ async function showDoc(entry, anchor = '', restoreScrollTop = null) {
       c.scrollTop = 0;
     }
     if (anchor) {
-      requestAnimationFrame(() => scrollToAnchor(anchor));
+      requestAnimationFrame(() => {
+        if (seq === docRenderSeq && state.rootPath === expectedRoot) {
+          scrollToAnchor(anchor);
+        }
+      });
     }
     updateSpy();
     reviewComments?.refreshOverlays();
     reviewComments?.renderDrawer();
+    docSearch?.refresh();
 
     await richCtrl.whenMermaidSettled();
-    if (state.currentPath === entry.rel_path && state.view === 'render') {
+    if (
+      seq === docRenderSeq &&
+      state.rootPath === expectedRoot &&
+      state.currentPath === entry.rel_path &&
+      state.view === 'render'
+    ) {
       if (anchor) {
         scrollToAnchor(anchor, null, { instant: true, noFlash: true });
       } else if (restoreScrollTop != null) {
@@ -474,11 +562,12 @@ async function showDoc(entry, anchor = '', restoreScrollTop = null) {
       }
       updateSpy();
       reviewComments?.refreshOverlays();
+      docSearch?.refresh();
     }
   } catch (err) {
     console.warn('rich editor mount fallback', err);
     richCtrl.destroy();
-    await renderArticleInto(c, entry, text, 'render', anchor, restoreScrollTop);
+    await renderArticleInto(c, entry, text, 'render', anchor, restoreScrollTop, expectedRoot, seq);
   }
 }
 
@@ -514,7 +603,9 @@ function bindEditorTextarea(container, entry, diskText, onLiveUpdate) {
   ta.addEventListener('input', () => {
     const val = ta.value;
     const wasDirty = state.drafts.has(entry.rel_path);
-    const isDirty = val !== diskText;
+    // Compare against the latest on-disk text (updated after each save), not the text at mount time
+    const baseline = state.docCache.get(entry.rel_path)?.text ?? diskText;
+    const isDirty = val !== baseline;
     if (isDirty) state.drafts.set(entry.rel_path, val);
     else state.drafts.delete(entry.rel_path);
 
@@ -535,20 +626,27 @@ function bindEditorTextarea(container, entry, diskText, onLiveUpdate) {
 
     if (onLiveUpdate) {
       clearTimeout(timer);
-      timer = setTimeout(() => onLiveUpdate(val), 180);
+      timer = setTimeout(() => {
+        if (!ta.isConnected) return;
+        onLiveUpdate(val);
+      }, 180);
     } else {
       updateDocHeader(entry, val, null, state.rootName);
+      docSearch?.refresh();
     }
   });
 }
 
 async function showEdit(entry) {
+  const seq = ++docRenderSeq;
+  const expectedRoot = state.rootPath;
   clearOutlineLock();
   richCtrl.destroy();
+  reviewComments?.closeAll();
   state.currentPath = entry.rel_path;
   state.view = 'edit';
   updateSeg();
-  if ($('#fileList .file-item')) {
+  if ($('#sidebar .file-item')) {
     updateSidebarSelection(state);
   } else {
     renderSidebar(state);
@@ -557,13 +655,22 @@ async function showEdit(entry) {
 
   let record;
   try {
-    record = await fetchDoc(entry);
+    record = await fetchDoc(entry, expectedRoot);
   } catch (err) {
-    toast('读取文件失败：' + formatError(err));
+    if (seq === docRenderSeq && state.rootPath === expectedRoot) {
+      toast('读取文件失败：' + formatError(err));
+    }
     return;
   }
 
-  if (state.currentPath !== entry.rel_path || state.view !== 'edit') return;
+  if (
+    seq !== docRenderSeq ||
+    state.rootPath !== expectedRoot ||
+    state.currentPath !== entry.rel_path ||
+    state.view !== 'edit'
+  ) {
+    return;
+  }
 
   const text = getEffectiveText(entry, record);
   const isDirty = state.drafts.has(entry.rel_path);
@@ -571,6 +678,7 @@ async function showEdit(entry) {
   $('#outlineNav').innerHTML = '<div class="empty" style="padding:6px 8px">编辑视图无大纲</div>';
   updateDocHeader(entry, text, null, state.rootName);
   reviewComments?.renderDrawer();
+  docSearch?.refresh();
 
   bindEditorTextarea($('#content'), entry, record.text, null);
 }
@@ -589,32 +697,43 @@ function wireSplitResizer(pane, leftPane) {
   resizer.addEventListener('dblclick', () => applyRatio(50));
 
   resizer.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
     e.preventDefault();
     resizer.classList.add('dragging');
     const rect = pane.getBoundingClientRect();
 
-    const onMove = (ev) => {
-      if (rect.width <= 0) return;
-      applyRatio(((ev.clientX - rect.left) / rect.width) * 100);
-      reviewComments?.refreshOverlays();
-    };
     const onUp = () => {
       resizer.classList.remove('dragging');
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+    };
+    const onMove = (ev) => {
+      if (!pane.isConnected) {
+        onUp();
+        return;
+      }
+      if (rect.width <= 0) return;
+      applyRatio(((ev.clientX - rect.left) / rect.width) * 100);
+      reviewComments?.refreshOverlays();
+      docSearch?.refresh();
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
   });
 }
 
 async function showSplit(entry, anchor = '') {
+  const seq = ++docRenderSeq;
+  const expectedRoot = state.rootPath;
   clearOutlineLock();
   richCtrl.destroy();
+  reviewComments?.closeAll();
   state.currentPath = entry.rel_path;
   state.view = 'split';
   updateSeg();
-  if ($('#fileList .file-item')) {
+  if ($('#sidebar .file-item')) {
     updateSidebarSelection(state);
   } else {
     renderSidebar(state);
@@ -623,13 +742,22 @@ async function showSplit(entry, anchor = '') {
 
   let record;
   try {
-    record = await fetchDoc(entry);
+    record = await fetchDoc(entry, expectedRoot);
   } catch (err) {
-    toast('读取文件失败：' + formatError(err));
+    if (seq === docRenderSeq && state.rootPath === expectedRoot) {
+      toast('读取文件失败：' + formatError(err));
+    }
     return;
   }
 
-  if (state.currentPath !== entry.rel_path || state.view !== 'split') return;
+  if (
+    seq !== docRenderSeq ||
+    state.rootPath !== expectedRoot ||
+    state.currentPath !== entry.rel_path ||
+    state.view !== 'split'
+  ) {
+    return;
+  }
 
   const text = getEffectiveText(entry, record);
   const isDirty = state.drafts.has(entry.rel_path);
@@ -662,19 +790,22 @@ async function showSplit(entry, anchor = '') {
     { passive: true }
   );
 
-  await renderArticleInto(rightPane, entry, text, 'split', anchor, null);
-
+  // Bind textarea listeners BEFORE awaiting initial preview render so early keystrokes are tracked
   bindEditorTextarea(leftPane, entry, record.text, async (nextText) => {
+    if (!rightPane.isConnected || state.rootPath !== expectedRoot) return;
+    const token = ++splitPreviewSeq;
     const keepTop = rightPane.scrollTop;
-    await renderArticleInto(rightPane, entry, nextText, 'split', '', keepTop);
+    await renderArticleInto(rightPane, entry, nextText, 'split', '', keepTop, expectedRoot, token);
   });
+
+  const initialToken = ++splitPreviewSeq;
+  await renderArticleInto(rightPane, entry, text, 'split', anchor, null, expectedRoot, initialToken);
 }
 
 function openFile(relPath, anchor = '') {
   const entry = byPath(relPath);
   if (!entry) return Promise.resolve();
-  if (expandAncestors(relPath) || state.workspaceCollapsed) {
-    state.workspaceCollapsed = false;
+  if (expandAncestors(relPath, state.rootPath)) {
     renderSidebar(state);
   }
   if (anchor) {
@@ -689,38 +820,60 @@ async function saveCurrentDoc() {
   if (state.view === 'render') {
     richCtrl.flushPendingSync();
   }
+  const wsPath = state.rootPath;
   const entry = byPath(state.currentPath);
-  if (!entry) return;
-  const draft = state.drafts.get(entry.rel_path);
+  if (!wsPath || !entry) return;
+  const relPath = entry.rel_path;
+  const draft = state.drafts.get(relPath);
   if (draft == null) {
     toast('当前文档没有未保存的修改');
     return;
   }
 
   try {
-    const saved = await saveDoc(entry.rel_path, draft);
+    const saved = await saveDoc(relPath, draft);
     entry.size = saved.size;
     entry.modified_ms = saved.modified_ms;
-    state.docCache.set(entry.rel_path, {
-      modified_ms: saved.modified_ms,
-      text: saved.text,
-      html: null,
-      lossy_utf8: false,
-    });
-    state.drafts.delete(entry.rel_path);
-    if (state.view === 'render') {
-      richCtrl.markSaved();
-    }
-    updateSaveButton();
-    updateSidebarDirtyDot(state, entry.rel_path);
 
-    const bar = $('.editor-bar');
-    if (bar) {
-      const lines = saved.text.split('\n').length;
-      bar.innerHTML = `<span>Markdown 编辑 · 已同步磁盘</span><span>${lines} 行</span>`;
+    const wsCache = state.workspaceDocCaches.get(wsPath);
+    if (wsCache) {
+      wsCache.set(relPath, {
+        modified_ms: saved.modified_ms,
+        text: saved.text,
+        html: null,
+        lossy_utf8: false,
+      });
     }
-    const art = $('article.md');
-    updateDocHeader(entry, saved.text, art, state.rootName);
+
+    const wsDrafts = state.workspaceDrafts.get(wsPath);
+    const sameDocActive = state.rootPath === wsPath && state.currentPath === relPath;
+    if (sameDocActive && state.view === 'render') {
+      richCtrl.flushPendingSync();
+    }
+
+    const stillMatchesSaved = wsDrafts?.get(relPath) === draft;
+    if (stillMatchesSaved) {
+      wsDrafts.delete(relPath);
+      if (sameDocActive && state.view === 'render') {
+        richCtrl.markSaved(saved.text);
+      }
+    } else if (sameDocActive && state.view === 'render') {
+      // User continued editing while save was in-flight: keep dirty with updated baseline
+      richCtrl.baselineMd = saved.text;
+    }
+
+    updateSaveButton();
+    updateSidebarDirtyDot(state, relPath, wsPath);
+
+    if (sameDocActive && stillMatchesSaved) {
+      const bar = $('.editor-bar');
+      if (bar) {
+        const lines = saved.text.split('\n').length;
+        bar.innerHTML = `<span>Markdown 编辑 · 已同步磁盘</span><span>${lines} 行</span>`;
+      }
+      const art = $('article.md');
+      updateDocHeader(entry, saved.text, art, state.rootName);
+    }
     toast('已保存：' + entry.name);
   } catch (err) {
     toast('保存失败：' + formatError(err));
@@ -729,19 +882,183 @@ async function saveCurrentDoc() {
 
 function stepFile(delta) {
   if (!state.files.length) return;
-  const idx = Math.max(
-    0,
-    state.files.findIndex((f) => f.rel_path === state.currentPath)
+  const visibleItems = $$('#fileList .file-item').filter(
+    (el) => el.dataset.ws === state.rootPath && el.dataset.path
   );
-  const next = Math.min(state.files.length - 1, Math.max(0, idx + delta));
-  openFile(state.files[next].rel_path);
+  const fallbackItems = !visibleItems.length
+    ? $$('#pinnedList .file-item').filter(
+        (el) => el.dataset.ws === state.rootPath && el.dataset.path
+      )
+    : [];
+  const visiblePaths = Array.from(
+    new Set((visibleItems.length ? visibleItems : fallbackItems).map((el) => el.dataset.path))
+  );
+  const pool = visiblePaths.length >= 2 ? visiblePaths : state.files.map((f) => f.rel_path);
+  const curIdx = pool.indexOf(state.currentPath);
+  const idx = curIdx >= 0 ? curIdx : 0;
+  const next = Math.min(pool.length - 1, Math.max(0, idx + delta));
+  openFile(pool[next]);
 }
 
-async function loadWorkspacePath(path) {
+async function ensureWorkspaceScanned(wsPath, { silent = false } = {}) {
+  if (!wsPath) return false;
+  if (wsPath === state.rootPath) {
+    state.workspaceFiles.set(wsPath, state.files);
+    failedScanWorkspaces.delete(wsPath);
+    return true;
+  }
+  if (state.workspaceFiles.has(wsPath)) {
+    return true;
+  }
+  if (silent && failedScanWorkspaces.has(wsPath)) {
+    return false;
+  }
+  if (inflightScans.has(wsPath)) {
+    return inflightScans.get(wsPath);
+  }
+  const job = (async () => {
+    try {
+      const snap = await scanWorkspace(wsPath);
+      failedScanWorkspaces.delete(wsPath);
+      state.workspaceFiles.set(wsPath, snap.files);
+      if (snap.root_path && snap.root_path !== wsPath) {
+        state.workspaceFiles.set(snap.root_path, snap.files);
+      }
+      return true;
+    } catch (err) {
+      failedScanWorkspaces.add(wsPath);
+      if (!silent) {
+        toast('读取工作区目录失败：' + formatError(err));
+      }
+      return false;
+    } finally {
+      inflightScans.delete(wsPath);
+    }
+  })();
+  inflightScans.set(wsPath, job);
+  return job;
+}
+
+async function toggleWorkspaceExpand(wsPath) {
+  if (!wsPath) return;
+  if (state.expandedWorkspaces.has(wsPath)) {
+    state.expandedWorkspaces.delete(wsPath);
+    renderSidebar(state);
+    return;
+  }
+  const ok = await ensureWorkspaceScanned(wsPath);
+  if (!ok) return;
+  state.expandedWorkspaces.add(wsPath);
+  renderSidebar(state);
+}
+
+async function togglePinnedDirExpand(wsPath, dirPath, pinKey) {
+  if (!wsPath || !dirPath || !pinKey) return;
+  if (state.expandedPinnedDirs.has(pinKey)) {
+    state.expandedPinnedDirs.delete(pinKey);
+    renderSidebar(state);
+    return;
+  }
+  const ok = await ensureWorkspaceScanned(wsPath);
+  if (!ok) return;
+  state.expandedPinnedDirs.add(pinKey);
+  renderSidebar(state);
+}
+
+async function handleTogglePinDirectory({ kind, wsPath, dirPath = '', label = '' }) {
+  if (!kind || !wsPath) return;
+  const normDir = kind === 'ws' ? '' : dirPath;
+  const wasPinned = isDirectoryPinned(state, kind, wsPath, normDir);
+  const entry = { kind, ws_path: wsPath, dir_path: normDir };
+
+  const prevPinned = Array.isArray(state.prefs.pinned_dirs)
+    ? state.prefs.pinned_dirs.slice()
+    : [];
+  const pinDirKey = pinEntryKey('dir', wsPath, normDir);
+  const wasExpandedPinDir = state.expandedPinnedDirs.has(pinDirKey);
+
+  if (wasPinned) {
+    state.prefs.pinned_dirs = prevPinned.filter(
+      (p) => !(p.kind === kind && p.ws_path === wsPath && (p.dir_path || '') === normDir)
+    );
+    if (kind === 'dir') {
+      state.expandedPinnedDirs.delete(pinDirKey);
+    }
+  } else {
+    state.prefs.pinned_dirs = [...prevPinned, entry];
+    if (kind === 'dir') {
+      ensureWorkspaceScanned(wsPath, { silent: true }).then(() => renderSidebar(state));
+    }
+  }
+  renderSidebar(state);
+
+  try {
+    const updated = await togglePinnedDir(entry);
+    state.prefs.pinned_dirs = updated.pinned_dirs || [];
+    renderSidebar(state);
+    const displayName = label || normDir.split('/').pop() || wsPath.split(/[/\\]/).pop() || '';
+    toast(wasPinned ? `已取消置顶：${displayName}` : `已置顶：${displayName}`);
+  } catch (err) {
+    state.prefs.pinned_dirs = prevPinned;
+    if (kind === 'dir') {
+      if (wasExpandedPinDir) state.expandedPinnedDirs.add(pinDirKey);
+      else state.expandedPinnedDirs.delete(pinDirKey);
+    }
+    renderSidebar(state);
+    toast('更新置顶状态失败：' + formatError(err));
+  }
+}
+
+async function toggleAllWorkspaces() {
+  const workspaces = getWorkspaceEntries(state);
+  const pinnedDirs = (state.prefs?.pinned_dirs || []).filter((p) => p.kind === 'dir' && p.ws_path);
+  if (!workspaces.length && !pinnedDirs.length) return;
+
+  const allWsExpanded = workspaces.every((w) => state.expandedWorkspaces.has(w.path));
+  const allPinDirsExpanded = pinnedDirs.every((p) =>
+    state.expandedPinnedDirs.has(pinEntryKey('dir', p.ws_path, p.dir_path))
+  );
+  if (allWsExpanded && allPinDirsExpanded) {
+    state.expandedWorkspaces.clear();
+    state.expandedPinnedDirs.clear();
+    renderSidebar(state);
+    return;
+  }
+
+  const wsPathsToScan = Array.from(
+    new Set([...workspaces.map((w) => w.path), ...pinnedDirs.map((p) => p.ws_path)])
+  );
+  const results = await Promise.all(
+    wsPathsToScan.map(async (p) => ({ path: p, ok: await ensureWorkspaceScanned(p) }))
+  );
+  const okSet = new Set(results.filter((r) => r.ok).map((r) => r.path));
+  for (const w of workspaces) {
+    if (okSet.has(w.path)) state.expandedWorkspaces.add(w.path);
+  }
+  for (const p of pinnedDirs) {
+    if (okSet.has(p.ws_path)) {
+      state.expandedPinnedDirs.add(pinEntryKey('dir', p.ws_path, p.dir_path));
+    }
+  }
+  renderSidebar(state);
+}
+
+async function loadWorkspacePath(path, preferredRelPath = null) {
   if (!path) return;
+  const loadSeq = ++workspaceLoadSeq;
+  if (state.view === 'render') {
+    richCtrl.flushPendingSync();
+  }
   try {
     const snap = await openWorkspace(path);
+    if (loadSeq !== workspaceLoadSeq) return;
+    failedScanWorkspaces.delete(path);
+    failedScanWorkspaces.delete(snap.root_path);
+
     if (!snap.files.length) {
+      state.workspaceFiles.set(snap.root_path, []);
+      state.expandedWorkspaces.add(snap.root_path);
+      closeWorkspace().catch(() => {});
       showWelcome(`所选目录中没有找到 .md 文件：${path}`);
       return;
     }
@@ -750,11 +1067,18 @@ async function loadWorkspacePath(path) {
     state.rootName = snap.root_name;
     state.files = snap.files;
     state.currentPath = null;
-    state.docCache.clear();
-    state.drafts.clear();
-    state.collapsedDirs.clear();
-    state.workspaceCollapsed = false;
+    bindWorkspaceMaps(snap.root_path);
+    state.workspaceFiles.set(snap.root_path, snap.files);
+    if (path !== snap.root_path) {
+      state.workspaceFiles.set(path, snap.files);
+      if (state.expandedWorkspaces.delete(path)) {
+        state.expandedWorkspaces.add(snap.root_path);
+      }
+    }
+    state.expandedWorkspaces.add(snap.root_path);
     updateSaveButton();
+    docSearch?.clear();
+    reviewComments?.closeAll();
     reviewComments?.loadForWorkspace();
 
     const recents = Array.isArray(state.prefs.recent_workspaces)
@@ -768,15 +1092,25 @@ async function loadWorkspacePath(path) {
     renderSidebar(state);
 
     getPreferences()
-      .then((p) => { state.prefs = p; })
+      .then((p) => {
+        if (loadSeq === workspaceLoadSeq && Array.isArray(p?.recent_workspaces)) {
+          state.prefs.recent_workspaces = p.recent_workspaces;
+        }
+      })
       .catch(() => {});
 
     const target =
-      (snap.initial_file && byPath(snap.initial_file)) || state.files[0];
+      (preferredRelPath && byPath(preferredRelPath)) ||
+      (snap.initial_file && byPath(snap.initial_file)) ||
+      state.files[0];
     await openFile(target.rel_path);
-    toast(`已加载 ${snap.files.length} 个 Markdown 文件`);
+    if (loadSeq === workspaceLoadSeq && !preferredRelPath) {
+      toast(`已加载 ${snap.files.length} 个 Markdown 文件`);
+    }
   } catch (err) {
-    toast('打开目录失败：' + formatError(err));
+    if (loadSeq === workspaceLoadSeq) {
+      toast('打开目录失败：' + formatError(err));
+    }
   }
 }
 
@@ -824,6 +1158,9 @@ async function exportCurrentDoc() {
   if (state.view === 'edit') {
     await showDoc(entry);
   }
+  if (state.view === 'render') {
+    await richCtrl.exitMermaidEditing();
+  }
 
   const art = $('article.md');
   if (!art) {
@@ -854,7 +1191,11 @@ async function exportCurrentDoc() {
     if (!rel) {
       const rawRel = img.getAttribute('data-rel-src') || '';
       if (!/^(https?:|data:|spec-asset:|\/\/)/i.test(rawRel)) {
-        rel = resolveRelPath(state.currentPath, rawRel.split('#')[0].split('?')[0]);
+        let decoded = rawRel.split('#')[0].split('?')[0];
+        try {
+          decoded = decodeURIComponent(decoded);
+        } catch {}
+        rel = resolveRelPath(state.currentPath, decoded);
       }
     }
     img.removeAttribute('data-rel-path');
@@ -894,6 +1235,72 @@ async function exportCurrentDoc() {
   }
 }
 
+async function withLightMermaidForPrint(runAction) {
+  const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+  const art = $('article.md');
+  if (state.view === 'render') {
+    await richCtrl.exitMermaidEditing(isDark ? 'light' : null);
+    if (isDark) await richCtrl.rerenderMermaid('light');
+  } else if (isDark && art) {
+    await rerenderMermaidTheme(art, 'light');
+  }
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  try {
+    return await runAction();
+  } finally {
+    if (isDark) {
+      if (state.view === 'render') {
+        await richCtrl.rerenderMermaid();
+      } else if (art && art.isConnected) {
+        await rerenderMermaidTheme(art);
+      }
+    }
+  }
+}
+
+async function exportCurrentPdf() {
+  if (state.view === 'render') {
+    richCtrl.flushPendingSync();
+  }
+  const entry = byPath(state.currentPath);
+  if (!entry) {
+    toast('请先打开一篇文档');
+    return;
+  }
+
+  if (state.view === 'edit') {
+    await showDoc(entry);
+  }
+
+  const art = $('article.md');
+  if (!art) {
+    toast('当前没有可导出的渲染内容');
+    return;
+  }
+
+  const baseName = entry.name.replace(/\.(md|markdown)$/i, '') + '.pdf';
+  let targetPath;
+  try {
+    targetPath = await pickSavePdfPath(baseName);
+  } catch (err) {
+    toast('打开保存弹窗失败：' + formatError(err));
+    return;
+  }
+  if (!targetPath) return;
+  if (!/\.pdf$/i.test(targetPath)) {
+    targetPath += '.pdf';
+  }
+
+  $('#morePop').hidden = true;
+
+  try {
+    await withLightMermaidForPrint(() => exportPdf(targetPath));
+    toast('已导出 PDF 文档');
+  } catch (err) {
+    toast('导出 PDF 失败：' + formatError(err));
+  }
+}
+
 async function printCurrentDoc() {
   if (state.view === 'render') {
     richCtrl.flushPendingSync();
@@ -908,10 +1315,10 @@ async function printCurrentDoc() {
     await showDoc(entry);
   }
 
-  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  $('#morePop').hidden = true;
 
   try {
-    await printDoc();
+    await withLightMermaidForPrint(() => printDoc());
   } catch (err) {
     toast('调起打印失败：' + formatError(err));
   }
@@ -921,6 +1328,17 @@ function toggleSidebar() {
   const off = document.body.classList.toggle('sb-off');
   $('#toggleSbBtn').classList.toggle('on', !off);
   reviewComments?.refreshOverlays();
+  docSearch?.refresh();
+}
+
+function getCurrentMarkdownSnapshot() {
+  if (state.view === 'render' && richCtrl.editor) {
+    return richCtrl.getMarkdown();
+  }
+  if (state.drafts.has(state.currentPath)) {
+    return state.drafts.get(state.currentPath);
+  }
+  return state.docCache.get(state.currentPath)?.text || '';
 }
 
 function wireEvents() {
@@ -928,24 +1346,94 @@ function wireEvents() {
   initContextMenu({
     getState: () => state,
     getRichController: () => richCtrl,
+    onTogglePinDirectory: handleTogglePinDirectory,
+  });
+  docSearch = initDocSearchHighlighter({
+    getState: () => state,
+    getMarkdownForCurrentDoc: getCurrentMarkdownSnapshot,
   });
   reviewComments = initReviewComments({
     getState: () => state,
     getRichController: () => richCtrl,
-    getMarkdownForCurrentDoc: () => {
-      if (state.view === 'render' && richCtrl.editor) {
-        return richCtrl.getMarkdown();
-      }
-      if (state.drafts.has(state.currentPath)) {
-        return state.drafts.get(state.currentPath);
-      }
-      return state.docCache.get(state.currentPath)?.text || '';
-    },
+    getMarkdownForCurrentDoc: getCurrentMarkdownSnapshot,
     openFileAndScroll: async (commentItem) => {
-      if (!commentItem?.relPath) return;
+      if (!commentItem?.relPath) return false;
+      if (!byPath(commentItem.relPath)) {
+        toast('该批注对应的文档已不存在');
+        return false;
+      }
       if (state.currentPath !== commentItem.relPath || state.view === 'edit') {
         if (state.view === 'edit') state.view = 'render';
         await openFile(commentItem.relPath);
+      }
+      return state.currentPath === commentItem.relPath;
+    },
+  });
+
+  $('#toggleAllWsBtn')?.addEventListener('click', () => {
+    toggleAllWorkspaces();
+  });
+
+  initSidebarDragReorder({
+    onReorderPinned: async (draggedKey, targetKey, position) => {
+      const list = Array.isArray(state.prefs.pinned_dirs) ? state.prefs.pinned_dirs : [];
+      const nextList = reorderRelative(
+        list,
+        draggedKey,
+        targetKey,
+        position,
+        (p) => pinEntryKey(p.kind, p.ws_path, p.dir_path)
+      );
+      if (!nextList) return;
+      state.prefs.pinned_dirs = nextList;
+      renderSidebar(state);
+      try {
+        const updated = await reorderPinnedDirs(nextList);
+        state.prefs.pinned_dirs = updated.pinned_dirs || nextList;
+      } catch (err) {
+        console.warn('reorderPinnedDirs failed', err);
+      }
+    },
+    onReorderWorkspaces: async (draggedPath, targetPath, position) => {
+      const entries = getWorkspaceEntries(state);
+      const nextEntries = reorderRelative(
+        entries,
+        draggedPath,
+        targetPath,
+        position,
+        (w) => w.path
+      );
+      if (!nextEntries) return;
+      state.prefs.recent_workspaces = nextEntries;
+      if (!state.rootPath && $('#content .welcome')) {
+        showWelcome();
+      } else {
+        renderSidebar(state);
+      }
+      try {
+        const updated = await reorderRecentWorkspaces(nextEntries.map((w) => w.path));
+        state.prefs.recent_workspaces = updated.recent_workspaces || nextEntries;
+      } catch (err) {
+        console.warn('reorderRecentWorkspaces failed', err);
+      }
+    },
+    onReorderSubfolders: async ({ wsPath, parentPath, draggedDir, targetDir, position }) => {
+      const siblings = getSiblingDirPaths(state, wsPath, parentPath);
+      const nextDirs = reorderRelative(siblings, draggedDir, targetDir, position);
+      if (!nextDirs) return;
+      const key = folderOrderKey(wsPath, parentPath);
+      if (!state.prefs.folder_orders) {
+        state.prefs.folder_orders = {};
+      }
+      state.prefs.folder_orders[key] = nextDirs;
+      renderSidebar(state);
+      try {
+        const updated = await saveFolderOrder(key, nextDirs);
+        if (updated?.folder_orders) {
+          state.prefs.folder_orders = updated.folder_orders;
+        }
+      } catch (err) {
+        console.warn('saveFolderOrder failed', err);
       }
     },
   });
@@ -956,7 +1444,25 @@ function wireEvents() {
 
   $('#toggleSbBtn').addEventListener('click', toggleSidebar);
 
-  $('#fileFilter').addEventListener('input', () => renderSidebar(state));
+  $('#fileFilter').addEventListener('input', (e) => {
+    renderSidebar(state);
+    const q = e.target.value.trim();
+    if (!q) return;
+    const candidatePaths = new Set([
+      ...getWorkspaceEntries(state).map((w) => w.path),
+      ...(state.prefs?.pinned_dirs || []).map((p) => p.ws_path).filter(Boolean),
+    ]);
+    const unscanned = Array.from(candidatePaths).filter(
+      (p) => p !== state.rootPath && !state.workspaceFiles.has(p) && !failedScanWorkspaces.has(p)
+    );
+    if (unscanned.length) {
+      Promise.all(unscanned.map((p) => ensureWorkspaceScanned(p, { silent: true })))
+        .then((results) => {
+          if (results.some(Boolean)) renderSidebar(state);
+        })
+        .catch(() => {});
+    }
+  });
 
   $('#openSearchBtn').addEventListener('click', () => {
     if (!state.rootPath) {
@@ -968,7 +1474,7 @@ function wireEvents() {
 
   $('#searchInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
-      runSearch(state, e.target.value);
+      runSearch(state, e.target.value, () => docSearch?.refreshSync());
     } else if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -977,7 +1483,13 @@ function wireEvents() {
     }
   });
 
-  $('#searchModal').addEventListener('click', (e) => {
+  $('#searchInput').addEventListener('input', (e) => {
+    if (!e.target.value.trim() && state.searchQuery) {
+      docSearch?.clear();
+    }
+  });
+
+  $('#searchModal').addEventListener('click', async (e) => {
     if (e.target === $('#searchModal')) {
       closeSearchModal();
       return;
@@ -985,16 +1497,20 @@ function wireEvents() {
     const spFile = e.target.closest('.sp-file');
     if (spFile) {
       closeSearchModal();
-      openFile(spFile.getAttribute('data-file'));
+      await openFile(spFile.getAttribute('data-file'));
+      docSearch?.refreshSync({ scrollToActive: true, resetIndex: true });
       return;
     }
     const spItem = e.target.closest('.sp-item');
     if (spItem) {
       closeSearchModal();
-      openFile(
+      const lineNo = Number(spItem.getAttribute('data-line')) || null;
+      const heading = spItem.getAttribute('data-heading') || '';
+      await openFile(
         spItem.getAttribute('data-file'),
-        spItem.getAttribute('data-heading') || ''
+        lineNo ? '' : heading
       );
+      docSearch?.refreshSync({ scrollToActive: true, targetLine: lineNo });
     }
   });
 
@@ -1014,6 +1530,7 @@ function wireEvents() {
   });
 
   $('#viewRender').addEventListener('click', () => {
+    if (state.view === 'render') return;
     state.view = 'render';
     updateSeg();
     const f = byPath(state.currentPath);
@@ -1021,6 +1538,7 @@ function wireEvents() {
   });
 
   $('#viewEdit').addEventListener('click', () => {
+    if (state.view === 'edit') return;
     state.view = 'edit';
     updateSeg();
     const f = byPath(state.currentPath);
@@ -1028,6 +1546,7 @@ function wireEvents() {
   });
 
   $('#viewSplit').addEventListener('click', () => {
+    if (state.view === 'split') return;
     state.view = 'split';
     updateSeg();
     const f = byPath(state.currentPath);
@@ -1042,6 +1561,7 @@ function wireEvents() {
     state.prefs.outline_visible = !off;
     persistPrefs();
     reviewComments?.refreshOverlays();
+    docSearch?.refresh();
   });
 
   $('#moreBtn').addEventListener('click', (e) => {
@@ -1064,6 +1584,10 @@ function wireEvents() {
     $('#morePop').hidden = true;
     exportCurrentDoc();
   });
+  $('#exportPdfBtn').addEventListener('click', () => {
+    $('#morePop').hidden = true;
+    exportCurrentPdf();
+  });
   $('#printBtn').addEventListener('click', () => {
     $('#morePop').hidden = true;
     printCurrentDoc();
@@ -1074,19 +1598,39 @@ function wireEvents() {
     scroller.scrollTo({ top: 0, behavior: 'smooth' });
   });
 
-  $('#fileList').addEventListener('click', async (e) => {
+  const handleSidebarListClick = async (e) => {
+    const unpinBtn = e.target.closest('[data-unpin-kind]');
+    if (unpinBtn) {
+      e.stopPropagation();
+      await handleTogglePinDirectory({
+        kind: unpinBtn.getAttribute('data-unpin-kind') || '',
+        wsPath: unpinBtn.getAttribute('data-unpin-ws') || '',
+        dirPath: unpinBtn.getAttribute('data-unpin-dir') || '',
+        label: unpinBtn.getAttribute('data-unpin-label') || '',
+      });
+      return;
+    }
+
     const rmBtn = e.target.closest('[data-ws-remove]');
     if (rmBtn) {
       e.stopPropagation();
       const rmPath = rmBtn.getAttribute('data-ws-remove');
       if (!rmPath) return;
       try {
-        state.prefs = await removeRecentWorkspace(rmPath);
+        const updated = await removeRecentWorkspace(rmPath);
+        state.prefs.recent_workspaces = updated.recent_workspaces || [];
+        state.prefs.folder_orders = updated.folder_orders || {};
+        state.prefs.pinned_dirs = updated.pinned_dirs || [];
       } catch (err) {
         toast('移除工作区失败：' + formatError(err));
         return;
       }
+      failedScanWorkspaces.delete(rmPath);
+      removeWorkspaceCache(rmPath);
       if (rmPath === state.rootPath) {
+        closeWorkspace().catch(() => {});
+        showWelcome();
+      } else if (!state.rootPath && $('#content .welcome')) {
         showWelcome();
       } else {
         renderSidebar(state);
@@ -1094,32 +1638,51 @@ function wireEvents() {
       return;
     }
 
+    const pinnedDirRoot = e.target.closest('.pinned-dir-root');
+    if (pinnedDirRoot) {
+      const wsPath = pinnedDirRoot.getAttribute('data-ws');
+      const dirPath = pinnedDirRoot.getAttribute('data-dir');
+      const pinKey = pinnedDirRoot.getAttribute('data-pin-dir-key');
+      await togglePinnedDirExpand(wsPath, dirPath, pinKey);
+      return;
+    }
+
     const wsRoot = e.target.closest('.ws-root');
     if (wsRoot) {
       const wsPath = wsRoot.getAttribute('data-ws-path');
       if (!wsPath) return;
-      if (wsPath === state.rootPath) {
-        state.workspaceCollapsed = !state.workspaceCollapsed;
-        renderSidebar(state);
-      } else {
-        loadWorkspacePath(wsPath);
-      }
+      await toggleWorkspaceExpand(wsPath);
       return;
     }
 
     const dir = e.target.closest('.tree-dir');
     if (dir) {
       const dirPath = dir.getAttribute('data-dir');
-      if (dirPath) {
-        if (state.collapsedDirs.has(dirPath)) state.collapsedDirs.delete(dirPath);
-        else state.collapsedDirs.add(dirPath);
+      const wsPath = dir.getAttribute('data-ws') || state.rootPath;
+      if (dirPath && wsPath) {
+        const scope = dir.closest('#pinnedList') ? 'pinned' : '';
+        const key = dirCollapseKey(wsPath, dirPath, scope);
+        if (state.collapsedDirs.has(key)) state.collapsedDirs.delete(key);
+        else state.collapsedDirs.add(key);
         renderSidebar(state);
       }
       return;
     }
     const it = e.target.closest('.file-item');
-    if (it) openFile(it.getAttribute('data-path'));
-  });
+    if (it) {
+      const relPath = it.getAttribute('data-path');
+      const wsPath = it.getAttribute('data-ws') || state.rootPath;
+      if (!relPath) return;
+      if (wsPath && wsPath !== state.rootPath) {
+        await loadWorkspacePath(wsPath, relPath);
+      } else {
+        openFile(relPath);
+      }
+    }
+  };
+
+  $('#pinnedList')?.addEventListener('click', handleSidebarListClick);
+  $('#fileList').addEventListener('click', handleSidebarListClick);
 
   $('#outlineNav').addEventListener('mousedown', (e) => {
     if (e.target.closest('.oc')) {
@@ -1149,7 +1712,7 @@ function wireEvents() {
     }
 
     const a = e.target.closest('a');
-    if (a && state.view !== 'render') {
+    if (a && !richCtrl.editor) {
       e.preventDefault();
       handleLinkNavigation(a.getAttribute('href') || '');
     }
@@ -1173,7 +1736,9 @@ function wireEvents() {
   );
 
   document.addEventListener('keydown', (e) => {
-    const mod = isMac ? e.metaKey : e.ctrlKey;
+    const mod = isMac
+      ? e.metaKey && !e.ctrlKey && !e.altKey
+      : e.ctrlKey && !e.metaKey && !e.altKey;
     if (mod && e.key.toLowerCase() === 'o') {
       e.preventDefault();
       triggerPickDirectory();
@@ -1200,8 +1765,15 @@ function wireEvents() {
       return;
     }
     if (mod && e.key.toLowerCase() === 'e') {
+      if (!e.shiftKey && e.target.isContentEditable) {
+        // Reserve Mod+E inside WYSIWYG editor for TipTap inline code toggle
+        return;
+      }
       e.preventDefault();
-      if (state.currentPath) exportCurrentDoc();
+      if (state.currentPath) {
+        if (e.shiftKey) exportCurrentPdf();
+        else exportCurrentDoc();
+      }
       return;
     }
     if (mod && e.key === '\\') {
@@ -1225,9 +1797,11 @@ function wireEvents() {
       return;
     }
 
-    if (e.key === 'Escape' && $('#searchModal').classList.contains('show')) {
-      e.preventDefault();
-      closeSearchModal();
+    if ($('#searchModal').classList.contains('show')) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeSearchModal();
+      }
       return;
     }
 
@@ -1243,6 +1817,11 @@ function wireEvents() {
     }
   });
 
+  window.addEventListener('resize', () => {
+    applySidebarWidth(state.prefs.sidebar_width || DEFAULT_SIDEBAR_WIDTH, true);
+    applyOutlineWidth(state.prefs.outline_width || DEFAULT_OUTLINE_WIDTH, true);
+  });
+
   subscribeFileDrop({
     onEnter: () => $('#dropOverlay').classList.add('show'),
     onLeave: () => $('#dropOverlay').classList.remove('show'),
@@ -1253,18 +1832,28 @@ function wireEvents() {
     onTreeChanged: (payload) => {
       if (!state.rootPath || !payload?.files) return;
       state.files = payload.files;
+      state.workspaceFiles.set(state.rootPath, state.files);
       const validSet = new Set(state.files.map((f) => f.rel_path));
+      const curRemoved = Boolean(state.currentPath && !validSet.has(state.currentPath));
+      if (curRemoved) {
+        richCtrl.discardPendingSync();
+      }
       for (const k of Array.from(state.docCache.keys())) {
         if (!validSet.has(k)) state.docCache.delete(k);
       }
+      for (const k of Array.from(state.drafts.keys())) {
+        if (!validSet.has(k)) state.drafts.delete(k);
+      }
+      updateSaveButton();
       updateSidebarFooter(state);
       renderSidebar(state);
 
-      if (state.currentPath && !validSet.has(state.currentPath)) {
+      if (curRemoved) {
         toast('当前文档已被移除');
         if (state.files.length > 0) {
           openFile(state.files[0].rel_path);
         } else {
+          closeWorkspace().catch(() => {});
           showWelcome('当前工作区已无 .md 文件');
         }
       }
@@ -1323,6 +1912,7 @@ async function init() {
   } else {
     $('#searchKbd').textContent = 'Ctrl+F';
     $('#exportKbd').textContent = 'Ctrl+E';
+    $('#exportPdfKbd').textContent = 'Ctrl+Shift+E';
     $('#printKbd').textContent = 'Ctrl+P';
   }
 
@@ -1360,6 +1950,15 @@ async function init() {
 
   wireEvents();
   showWelcome();
+
+  const pinnedWsPaths = Array.from(
+    new Set((state.prefs?.pinned_dirs || []).map((p) => p.ws_path).filter(Boolean))
+  );
+  if (pinnedWsPaths.length) {
+    Promise.all(pinnedWsPaths.map((p) => ensureWorkspaceScanned(p, { silent: true })))
+      .then(() => renderSidebar(state))
+      .catch(() => {});
+  }
 
   try {
     const startupPath = await takeStartupPath();

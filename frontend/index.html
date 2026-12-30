@@ -14,6 +14,12 @@
       <div class="sb-top" data-tauri-drag-region>
         <span class="sb-ws-title" data-tauri-drag-region>工作区</span>
         <div class="sb-top-actions">
+          <button id="toggleAllWsBtn" class="icon-btn" type="button" title="展开/折叠所有工作区" aria-label="展开或折叠所有工作区">
+            <svg viewBox="0 0 16 16" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4.5 6L8 2.8 11.5 6"/>
+              <path d="M4.5 10L8 13.2 11.5 10"/>
+            </svg>
+          </button>
           <button id="openFolderBtn" class="icon-btn" type="button" title="打开文件夹 (Cmd/Ctrl+O)" aria-label="打开文件夹">
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
               <path d="M1.8 4.2A1.2 1.2 0 013 3h2.8l1.2 1.4H13a1.2 1.2 0 011.2 1.2v6.2A1.2 1.2 0 0113 13H3a1.2 1.2 0 01-1.2-1.2V4.2z"/>
@@ -25,6 +31,27 @@
 
       <div class="sb-filter">
         <input id="fileFilter" type="search" placeholder="筛选文件名…">
+      </div>
+
+      <div id="pinnedSection" class="sb-pinned-section" hidden>
+        <div class="sb-pinned-card">
+          <div class="sb-pinned-head">
+            <span class="sb-pinned-title">
+              <svg class="sb-pin-head-ico" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9.5 2.5l4 4-1.6 1.6-2.2-.6-2.1 2.1.7 2.6-1.2 1.2-4.5-4.5 1.2-1.2 2.6.7 2.1-2.1-.6-2.2 1.6-1.6z"/>
+                <path d="M4.85 11.15L2.2 13.8"/>
+              </svg>
+              <span>置顶目录</span>
+            </span>
+            <span id="pinnedCount" class="sb-pinned-badge">0</span>
+          </div>
+          <div id="pinnedList" class="sb-pinned-list"></div>
+        </div>
+        <div id="pinnedDivider" class="sb-pinned-divider" aria-hidden="true">
+          <span class="sb-div-line left"></span>
+          <span class="sb-div-label">工作区</span>
+          <span class="sb-div-line right"></span>
+        </div>
       </div>
 
       <div id="fileList"></div>
@@ -95,11 +122,15 @@
 
           <div class="pop-actions">
             <button id="exportBtn" class="pop-action" type="button">
-              <span>导出独立 HTML…</span>
+              <span>导出为HTML</span>
               <span class="kbd" id="exportKbd">⌘E</span>
             </button>
+            <button id="exportPdfBtn" class="pop-action" type="button">
+              <span>导出为PDF</span>
+              <span class="kbd" id="exportPdfKbd">⇧⌘E</span>
+            </button>
             <button id="printBtn" class="pop-action" type="button">
-              <span>打印 / 存为 PDF</span>
+              <span>打印</span>
               <span class="kbd" id="printKbd">⌘P</span>
             </button>
           </div>
@@ -171,6 +202,13 @@
               <button id="rtLinkRemove" class="btn small" type="button" hidden>移除</button>
             </div>
           </div>
+          <div id="docSearchBar" class="doc-search-bar" hidden>
+            <span class="ds-kw" id="dsKeyword"></span>
+            <span class="ds-count" id="dsCount">0/0</span>
+            <button id="dsPrev" class="ds-btn" type="button" title="上一处匹配">↑</button>
+            <button id="dsNext" class="ds-btn" type="button" title="下一处匹配">↓</button>
+            <button id="dsClear" class="ds-btn" type="button" title="清除搜索高亮">✕</button>
+          </div>
           <div id="content"></div>
           <button id="backTop" type="button" title="回到顶部">↑</button>
         </div>
@@ -193,7 +231,7 @@
           </div>
           <div id="cmDrawerList" class="cm-drawer-list"></div>
           <div class="cm-drawer-foot">
-            <button id="cmCopyAiBtn" class="btn primary small cm-foot-main" type="button">复制给 AI</button>
+            <button id="cmCopyAiBtn" class="btn primary small cm-foot-main" type="button">复制批注</button>
             <button id="cmExportAiBtn" class="btn small" type="button">导出文件…</button>
             <button id="cmClearBtn" class="btn small" type="button" title="清空批注">清空</button>
           </div>
@@ -284,6 +322,34 @@
     <button class="ctx-item" type="button" data-ctx="selectAll">
       <span class="ctx-label">全选</span>
       <span class="ctx-kbd" data-ctx-kbd="selectAll">⌘ A</span>
+    </button>
+  </div>
+
+  <div id="sbCtxMenu" class="ctx-menu sb-ctx-menu" hidden role="menu">
+    <button id="sbCtxPinBtn" class="ctx-item sb-ctx-item" type="button" data-sb-ctx="togglePin">
+      <span class="ctx-ico" id="sbCtxPinIco" aria-hidden="true">
+        <svg viewBox="0 0 16 16" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5l4 4-1.6 1.6-2.2-.6-2.1 2.1.7 2.6-1.2 1.2-4.5-4.5 1.2-1.2 2.6.7 2.1-2.1-.6-2.2 1.6-1.6z"/><path d="M4.85 11.15L2.2 13.8"/></svg>
+      </span>
+      <span class="ctx-label" id="sbCtxPinLabel">置顶</span>
+    </button>
+    <div id="sbCtxPinSep" class="ctx-sep"></div>
+    <button class="ctx-item sb-ctx-item" type="button" data-sb-ctx="reveal">
+      <span class="ctx-ico" aria-hidden="true">
+        <svg viewBox="0 0 16 16" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 8.8v3.7a1 1 0 01-1 1h-8a1 1 0 01-1-1v-8a1 1 0 011-1h3.7"/><path d="M9.8 2.5h3.7v3.7"/><path d="M7.5 8.5l6-6"/></svg>
+      </span>
+      <span class="ctx-label" id="sbCtxRevealLabel">在 Finder 中显示</span>
+    </button>
+    <button class="ctx-item sb-ctx-item" type="button" data-sb-ctx="copyPath">
+      <span class="ctx-ico" aria-hidden="true">
+        <svg viewBox="0 0 16 16" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.6"/><path d="M3.6 10.5H3a1.5 1.5 0 01-1.5-1.5V3A1.5 1.5 0 013 1.5h6A1.5 1.5 0 0110.5 3v.6"/></svg>
+      </span>
+      <span class="ctx-label">复制路径</span>
+    </button>
+    <button class="ctx-item sb-ctx-item" type="button" data-sb-ctx="copyRelPath">
+      <span class="ctx-ico" aria-hidden="true">
+        <svg viewBox="0 0 16 16" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.6"/><path d="M3.6 10.5H3a1.5 1.5 0 01-1.5-1.5V3A1.5 1.5 0 013 1.5h6A1.5 1.5 0 0110.5 3v.6"/></svg>
+      </span>
+      <span class="ctx-label">复制相对路径</span>
     </button>
   </div>
 

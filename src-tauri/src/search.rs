@@ -158,7 +158,18 @@ fn trim_snippet(line: &str, needle_lower: &str) -> String {
     }
     let lower = line.to_lowercase();
     let byte_idx = lower.find(needle_lower).unwrap_or(0);
-    let char_idx = line[..byte_idx].chars().count();
+    // Map lowercase byte offset back to the exact char index in `line` so Unicode
+    // case-expansion (e.g. 'İ' -> "i\u{307}") neither panics nor skews the window.
+    let mut lower_bytes = 0usize;
+    let mut char_idx = 0usize;
+    for (idx, ch) in chars.iter().enumerate() {
+        if lower_bytes >= byte_idx {
+            char_idx = idx;
+            break;
+        }
+        lower_bytes += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        char_idx = idx + 1;
+    }
     let start = char_idx.saturating_sub(70);
     let end = (char_idx + 130).min(chars.len());
     let mut out = String::new();
@@ -204,5 +215,16 @@ mod tests {
         assert_eq!(res.groups[1].name, "b.md");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn trim_snippet_handles_unicode_case_expansion_without_panic() {
+        let prefix = "İ".repeat(160);
+        let suffix = "K".repeat(160);
+        let line = format!("{prefix}target_word{suffix}");
+        let snippet = trim_snippet(&line, "target_word");
+        assert!(snippet.contains("target_word"));
+        assert!(snippet.starts_with('…'));
+        assert!(snippet.ends_with('…'));
     }
 }

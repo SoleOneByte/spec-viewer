@@ -9,7 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::error::AppError;
-use crate::workspace::{scan_markdown_files, DocEntry, WorkspaceRegistry};
+use crate::workspace::{display_path, scan_markdown_files, DocEntry, WorkspaceRegistry};
 
 type DebouncedWatcher = Debouncer<notify::RecommendedWatcher>;
 
@@ -116,12 +116,54 @@ fn handle_workspace_fs_change(
         );
     }
 
-    // Collect directly notified paths to catch same-millisecond / same-size edits
-    let touched_paths: HashSet<PathBuf> = events.iter().map(|e| e.path.clone()).collect();
+    // Normalize directly notified paths to POSIX rel_paths (handles Windows `\\?\` & `\` vs `/`)
+    let display_root = PathBuf::from(display_path(canonical_root));
+    let touched_rels: HashSet<String> = events
+        .iter()
+        .filter_map(|e| {
+            let rel = e
+                .path
+                .strip_prefix(canonical_root)
+                .ok()
+                .or_else(|| e.path.strip_prefix(&display_root).ok())
+                .or_else(|| {
+                    std::fs::canonicalize(&e.path)
+                        .ok()
+                        .and_then(|c| c.strip_prefix(canonical_root).ok().map(Path::to_path_buf))
+                        .as_deref()
+                        .map(|_| Path::new(""))
+                });
+            let owned_rel = if let Some(r) = rel {
+                if r.as_os_str().is_empty() {
+                    std::fs::canonicalize(&e.path)
+                        .ok()
+                        .and_then(|c| c.strip_prefix(canonical_root).ok().map(Path::to_path_buf))?
+                } else {
+                    r.to_path_buf()
+                }
+            } else {
+                return None;
+            };
+            let posix = owned_rel
+                .components()
+                .filter_map(|c| match c {
+                    Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            if posix.is_empty() {
+                None
+            } else {
+                Some(posix)
+            }
+        })
+        .collect();
+
     for entry in &diff.files {
-        let abs = canonical_root.join(&entry.rel_path);
         let was_modified = diff.modified_paths.contains(&entry.rel_path)
-            || (!diff.added_paths.contains(&entry.rel_path) && touched_paths.contains(&abs));
+            || (!diff.added_paths.contains(&entry.rel_path)
+                && touched_rels.contains(&entry.rel_path));
         if was_modified {
             let _ = app.emit_to(
                 window_label,

@@ -10,17 +10,46 @@ export function parseMarkdown(text) {
 }
 
 export function sanitize(root) {
-  $$('script,iframe,object,embed,form,link,meta,base', root).forEach((n) => n.remove());
+  $$(
+    'script,iframe,object,embed,form,link,meta,base,style,foreignobject,animate,set,animatemotion,animatetransform',
+    root
+  ).forEach((n) => n.remove());
   $$('*', root).forEach((el) => {
+    const tag = (el.tagName || '').toLowerCase();
     Array.prototype.slice.call(el.attributes).forEach((a) => {
       const n = a.name.toLowerCase();
       const v = (a.value || '').trim();
-      if (n.indexOf('on') === 0) el.removeAttribute(a.name);
-      if ((n === 'href' || n === 'src') && /^(javascript|data):/i.test(v)) {
+      if (n.indexOf('on') === 0 || n === 'srcdoc' || n === 'formaction' || n === 'action') {
         el.removeAttribute(a.name);
+        return;
+      }
+      if (n === 'href' || n === 'src' || n === 'xlink:href') {
+        const cleaned = v.replace(/[\u0000-\u0020]+/g, '');
+        if (/^(javascript|vbscript):/i.test(cleaned)) {
+          el.removeAttribute(a.name);
+        } else if (/^data:/i.test(cleaned)) {
+          const isSafeImg =
+            tag === 'img' &&
+            n === 'src' &&
+            /^data:image\/(png|jpeg|jpg|gif|webp|bmp);base64,/i.test(cleaned);
+          if (!isSafeImg) {
+            el.removeAttribute(a.name);
+          }
+        }
       }
     });
   });
+}
+
+export function createSanitizedArticle(rawHtml) {
+  const doc = new DOMParser().parseFromString(rawHtml || '', 'text/html');
+  sanitize(doc.body);
+  const art = document.createElement('article');
+  art.className = 'md';
+  while (doc.body.firstChild) {
+    art.appendChild(document.adoptNode(doc.body.firstChild));
+  }
+  return art;
 }
 
 export function rewriteLocalImages(root, currentRelPath) {
@@ -230,7 +259,7 @@ export function updateDocHeader(entry, text, art, rootName = '') {
     : (text.match(/^\s{0,3}#{1,6}\s/gm) || []).length;
   const tables = art ? $$('table', art).length : 0;
   const codes = art ? $$('pre', art).filter((p) => !isMermaidPre(p)).length : 0;
-  const mmds = (text.match(/```\s*mermaid/g) || []).length;
+  const mmds = (text.match(/^[ \t]*(?:```|~~~)\s*mermaid\b/gim) || []).length;
   const chars = text.replace(/\s/g, '').length;
 
   const grid = $('#docMetaGrid');

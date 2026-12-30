@@ -3333,6 +3333,10 @@ dependencies = [
  "natord",
  "notify",
  "notify-debouncer-mini",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-web-kit",
  "percent-encoding",
  "rayon",
  "serde",
@@ -3346,6 +3350,8 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-window-state",
  "thiserror 2.0.27",
+ "webview2-com",
+ "windows-core",
 ]
 
 [[package]]

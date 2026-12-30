@@ -53,10 +53,16 @@ export function flash(el) {
 export function copyText(text, okMsg, btn) {
   function done() {
     if (btn) {
-      const prev = btn.textContent;
+      if (btn.dataset.origLabel === undefined) {
+        btn.dataset.origLabel = btn.textContent;
+      }
+      if (btn._copyTimer) {
+        clearTimeout(btn._copyTimer);
+      }
       btn.textContent = '✓ 已复制';
-      setTimeout(() => {
-        btn.textContent = prev;
+      btn._copyTimer = setTimeout(() => {
+        btn.textContent = btn.dataset.origLabel;
+        btn._copyTimer = null;
       }, 1400);
     }
     toast(okMsg);
@@ -119,4 +125,63 @@ export function resolveRelPath(currentRelPath, hrefPath) {
     }
   }
   return baseParts.join('/');
+}
+
+export function isWindowsOS() {
+  return (
+    navigator.platform.toUpperCase().includes('WIN') ||
+    /windows/i.test(navigator.userAgent || '')
+  );
+}
+
+/**
+ * Compute a workspace-relative POSIX path from `currentRelPath` to `pickedAbsPath`.
+ * Returns null if `pickedAbsPath` is outside `rootPath`.
+ */
+export function buildRelativeImgPath(rootPath, currentRelPath, pickedAbsPath) {
+  const norm = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const root = norm(rootPath);
+  const picked = norm(pickedAbsPath);
+  if (!root || !picked) return null;
+
+  const isWin = isWindowsOS() || /^[a-z]:/i.test(root) || root.startsWith('//');
+  const rootCmp = isWin ? root.toLowerCase() : root;
+  const pickedCmp = isWin ? picked.toLowerCase() : picked;
+
+  if (!pickedCmp.startsWith(rootCmp + '/')) {
+    return null;
+  }
+
+  const pickedRel = picked.slice(root.length + 1);
+  const docParts = (currentRelPath || '').split('/').filter(Boolean);
+  docParts.pop();
+  const imgParts = pickedRel.split('/').filter(Boolean);
+
+  let common = 0;
+  while (
+    common < docParts.length &&
+    common < imgParts.length &&
+    (isWin
+      ? docParts[common].toLowerCase() === imgParts[common].toLowerCase()
+      : docParts[common] === imgParts[common])
+  ) {
+    common++;
+  }
+  const ups = new Array(docParts.length - common).fill('..');
+  const rest = imgParts.slice(common);
+  const rel = [...ups, ...rest].join('/');
+  return rel.startsWith('../') ? rel : `./${rel}`;
+}
+
+/**
+ * Encode path segments for Markdown `![](...)` syntax so spaces and parentheses don't break parsing.
+ */
+export function encodeMarkdownImagePath(relPath) {
+  return String(relPath || '')
+    .split('/')
+    .map((seg) => {
+      if (seg === '.' || seg === '..' || !seg) return seg;
+      return seg.replace(/[ ()[\]<>#%?]/g, (ch) => encodeURIComponent(ch));
+    })
+    .join('/');
 }

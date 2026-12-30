@@ -126,7 +126,7 @@ function findDomRangeForQuote(art, quote, targetOccurrence = 0) {
 
   const walker = document.createTreeWalker(art, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
-      if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+      if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
       if (node.parentElement?.closest('.code-copy, .tbl-copy, .h-anchor, .code-node-bar, .mermaid-src-editor')) {
         return NodeFilter.FILTER_REJECT;
       }
@@ -134,15 +134,33 @@ function findDomRangeForQuote(art, quote, targetOccurrence = 0) {
     },
   });
 
+  const BLOCK_SEL = 'p, li, h1, h2, h3, h4, h5, h6, td, th, pre, blockquote, summary, div.md-details-body';
   const segments = [];
   let flat = '';
+  let lastBlock = null;
   let node;
   while ((node = walker.nextNode())) {
     const raw = node.nodeValue;
-    const norm = raw.replace(/\s+/g, ' ');
+    const block = node.parentElement?.closest(BLOCK_SEL) || art;
+    const isWhitespaceOnly = !raw.trim();
+    if (isWhitespaceOnly && block !== lastBlock) {
+      continue;
+    }
+    if (lastBlock && block !== lastBlock && flat.length > 0 && !flat.endsWith(' ')) {
+      flat += ' ';
+    }
+    lastBlock = block;
+
+    let norm = raw.replace(/\s+/g, ' ');
+    let leadSkipped = 0;
+    if ((flat.length === 0 || flat.endsWith(' ')) && norm.startsWith(' ')) {
+      norm = norm.slice(1);
+      leadSkipped = 1;
+    }
+    if (!norm) continue;
     const startFlat = flat.length;
     flat += norm;
-    segments.push({ node, raw, norm, startFlat, endFlat: flat.length });
+    segments.push({ node, raw, norm, leadSkipped, startFlat, endFlat: flat.length });
   }
 
   if (!flat) return null;
@@ -161,15 +179,18 @@ function findDomRangeForQuote(art, quote, targetOccurrence = 0) {
   if (matchIdx === -1) return null;
 
   const matchEnd = matchIdx + target.length;
-  const startSeg = segments.find((s) => matchIdx >= s.startFlat && matchIdx < s.endFlat);
-  const endSeg = segments.find((s) => matchEnd > s.startFlat && matchEnd <= s.endFlat);
+  const startSeg = segments.find((s) => matchIdx >= s.startFlat && matchIdx < s.endFlat)
+    || segments.find((s) => s.startFlat >= matchIdx);
+  const endSeg = segments.find((s) => matchEnd > s.startFlat && matchEnd <= s.endFlat)
+    || [...segments].reverse().find((s) => s.endFlat <= matchEnd);
   if (!startSeg || !endSeg) return null;
 
   const mapNormOffsetToRaw = (seg, normOffset) => {
+    const adjOffset = Math.max(0, normOffset) + (seg.leadSkipped || 0);
     let n = 0;
     let r = 0;
     let inSpace = false;
-    while (r < seg.raw.length && n < normOffset) {
+    while (r < seg.raw.length && n < adjOffset) {
       const isWs = /\s/.test(seg.raw[r]);
       if (isWs) {
         if (!inSpace) {
@@ -371,7 +392,11 @@ export function initReviewComments({
     $$('.doc-comment-layer', scroller).forEach((el) => el.remove());
     const layer = ensureLayer(scroller);
     if (!layer) return;
-    layer.style.height = `${Math.max(scroller.scrollHeight, scroller.clientHeight)}px`;
+    const contentH = Math.max(
+      scroller.clientHeight,
+      (art.offsetTop || 0) + (art.offsetHeight || 0) + 32
+    );
+    layer.style.height = `${contentH}px`;
 
     const scrollerRect = scroller.getBoundingClientRect();
     const artRect = art.getBoundingClientRect();
@@ -470,10 +495,18 @@ export function initReviewComments({
     }
   };
 
-  const formatForAiMarkdown = () => {
+  const getScopedComments = () => {
+    const st = getState();
+    if (drawerScope === 'current' && st.currentPath) {
+      return comments.filter((c) => c.relPath === st.currentPath);
+    }
+    return comments.slice();
+  };
+
+  const formatForAiMarkdown = (list = comments) => {
     const st = getState();
     const groups = new Map();
-    for (const c of comments) {
+    for (const c of list) {
       if (!groups.has(c.relPath)) groups.set(c.relPath, []);
       groups.get(c.relPath).push(c);
     }
@@ -486,7 +519,7 @@ export function initReviewComments({
       '# 文档审阅批注（供 AI 智能体修改）',
       '',
       `- **工作区**：\`${st.rootName || '未命名工作区'}\` (${st.rootPath || ''})`,
-      `- **批注总数**：${comments.length} 条（涉及 ${groups.size} 个文件）`,
+      `- **批注总数**：${list.length} 条（涉及 ${groups.size} 个文件）`,
       `- **导出时间**：${stamp}`,
       '',
       '> 请根据下方每条批注中的文件路径、行号、所属章节与选中原文，直接修改对应文档内容，未提及部分请保持原样。',
@@ -516,7 +549,7 @@ export function initReviewComments({
     return lines.join('\n').trimEnd() + '\n';
   };
 
-  const formatAsJson = () => {
+  const formatAsJson = (list = comments) => {
     const st = getState();
     return JSON.stringify(
       {
@@ -526,8 +559,8 @@ export function initReviewComments({
           path: st.rootPath || '',
         },
         exported_at: new Date().toISOString(),
-        total: comments.length,
-        comments: comments.map((c) => ({
+        total: list.length,
+        comments: list.map((c) => ({
           file: c.relPath,
           line_start: c.lineStart,
           line_end: c.lineEnd,
@@ -665,7 +698,12 @@ export function initReviewComments({
       return;
     }
 
-    if (st.view === 'edit' || (fallbackMouseEvent?.target && fallbackMouseEvent.target.closest('textarea.md-editor'))) {
+    const activeIsTextarea = Boolean(document.activeElement?.matches?.('textarea.md-editor'));
+    if (
+      st.view === 'edit' ||
+      activeIsTextarea ||
+      (fallbackMouseEvent?.target && fallbackMouseEvent.target.closest('textarea.md-editor'))
+    ) {
       const ta = $('textarea.md-editor');
       if (!ta || ta.selectionStart === ta.selectionEnd) {
         clearAddTrigger();
@@ -854,25 +892,32 @@ export function initReviewComments({
   });
 
   $('#cmCopyAiBtn')?.addEventListener('click', async () => {
-    if (!comments.length) {
-      toast('当前还没有任何批注');
+    const scoped = getScopedComments();
+    if (!scoped.length) {
+      toast(drawerScope === 'current' ? '当前文档还没有批注' : '当前还没有任何批注');
       return;
     }
-    const md = formatForAiMarkdown();
-    const ok = await writeClipboard(md);
-    if (ok) {
-      toast(`已复制 ${comments.length} 条 AI 批注，可直接粘贴给智能体`);
-    } else {
+    const md = formatForAiMarkdown(scoped);
+    try {
+      const ok = await writeClipboard(md);
+      if (ok) {
+        toast(`已复制 ${scoped.length} 条批注`);
+      } else {
+        toast('复制失败，请使用导出文件功能');
+      }
+    } catch {
       toast('复制失败，请使用导出文件功能');
     }
   });
 
   $('#cmExportAiBtn')?.addEventListener('click', async () => {
-    if (!comments.length) {
-      toast('当前还没有任何批注');
+    const scoped = getScopedComments();
+    if (!scoped.length) {
+      toast(drawerScope === 'current' ? '当前文档还没有批注' : '当前还没有任何批注');
       return;
     }
-    const baseName = `${getState().rootName || 'spec'}-ai-review.md`;
+    const rawRoot = (getState().rootName || 'spec').replace(/[\\/:*?"<>|]+/g, '-').replace(/^-+|-+$/g, '') || 'spec';
+    const baseName = `${rawRoot}-ai-review.md`;
     let targetPath;
     try {
       targetPath = await pickSaveReviewPath(baseName);
@@ -882,7 +927,7 @@ export function initReviewComments({
     }
     if (!targetPath) return;
 
-    const content = /\.json$/i.test(targetPath) ? formatAsJson() : formatForAiMarkdown();
+    const content = /\.json$/i.test(targetPath) ? formatAsJson(scoped) : formatForAiMarkdown(scoped);
     try {
       await exportHtml(targetPath, content);
       toast('已导出 AI 审阅批注文件');
@@ -892,12 +937,17 @@ export function initReviewComments({
   });
 
   $('#cmClearBtn')?.addEventListener('click', () => {
-    if (!comments.length) return;
+    const prevLen = comments.length;
+    if (!prevLen) return;
     const st = getState();
     if (drawerScope === 'current' && st.currentPath) {
       comments = comments.filter((c) => c.relPath !== st.currentPath);
     } else {
       comments = [];
+    }
+    if (comments.length === prevLen) {
+      toast('当前文档没有可清空的批注');
+      return;
     }
     editingId = null;
     pendingDraft = null;
@@ -936,7 +986,8 @@ export function initReviewComments({
       const id = card.getAttribute('data-comment-id');
       const target = comments.find((c) => c.id === id);
       if (!target) return;
-      await openFileAndScroll(target);
+      const opened = await openFileAndScroll(target);
+      if (opened === false || getState().currentPath !== target.relPath) return;
       const surface = getActiveDocSurface();
       if (surface) {
         const range = findDomRangeForQuote(surface.art, target.quote, target.occurrence || 0);
@@ -969,7 +1020,7 @@ export function initReviewComments({
     () => {
       if (addBtn && !addBtn.hidden) clearAddTrigger();
     },
-    { passive: true }
+    { passive: true, capture: true }
   );
 
   document.addEventListener('mousedown', (e) => {
@@ -1011,7 +1062,7 @@ export function initReviewComments({
   document.addEventListener('selectionchange', () => {
     if (composer && !composer.hidden) return;
     const st = getState();
-    if (st.view === 'edit') return;
+    if (st.view === 'edit' || document.activeElement?.matches?.('textarea.md-editor')) return;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed) {
       if (addBtn && !addBtn.hidden) clearAddTrigger();

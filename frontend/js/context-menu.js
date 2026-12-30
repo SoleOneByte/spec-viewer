@@ -1,41 +1,44 @@
-import { $, $$, toast } from './utils.js';
-import { pickImageFile, readClipboard, writeClipboard } from './ipc.js';
+import { $, $$, buildRelativeImgPath, encodeMarkdownImagePath, isWindowsOS, toast } from './utils.js';
+import { isDirectoryPinned } from './state.js';
+import { pickImageFile, readClipboard, revealInFileManager, writeClipboard } from './ipc.js';
 
 function isMacOS() {
   return navigator.platform.toUpperCase().includes('MAC');
 }
 
-function buildRelativeImgPath(rootPath, currentRelPath, pickedAbsPath) {
-  const norm = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
-  const root = norm(rootPath);
-  const picked = norm(pickedAbsPath);
-  if (!root || !picked) return null;
+function getRevealLabel() {
+  if (isMacOS()) return '在 Finder 中显示';
+  if (isWindowsOS()) return '在文件资源管理器中显示';
+  return '在文件管理器中显示';
+}
 
-  const isWinPath = /^[a-z]:/i.test(root);
-  const rootCmp = isWinPath ? root.toLowerCase() : root;
-  const pickedCmp = isWinPath ? picked.toLowerCase() : picked;
+function usesBackslash(rootPath) {
+  const s = String(rootPath || '');
+  return isWindowsOS() || /^[a-z]:\\/i.test(s) || s.startsWith('\\\\');
+}
 
-  if (!pickedCmp.startsWith(rootCmp + '/')) {
-    return null;
+function joinNativePath(rootPath, relPath) {
+  const rawBase = String(rootPath || '');
+  const win = usesBackslash(rawBase);
+  const sep = win ? '\\' : '/';
+  const sub = String(relPath || '')
+    .replace(/^[\\/]+/, '')
+    .replace(/[\\/]+/g, sep);
+  if (!sub) {
+    if (win && /^[a-z]:[\\/]*$/i.test(rawBase)) return rawBase.slice(0, 2) + '\\';
+    if (!win && /^\/+$/.test(rawBase)) return '/';
+    return rawBase.replace(/[\\/]+$/, '');
   }
-
-  const pickedRel = picked.slice(root.length + 1);
-  const docParts = (currentRelPath || '').split('/').filter(Boolean);
-  docParts.pop();
-  const imgParts = pickedRel.split('/').filter(Boolean);
-
-  let common = 0;
-  while (
-    common < docParts.length &&
-    common < imgParts.length &&
-    docParts[common] === imgParts[common]
-  ) {
-    common++;
+  const base = rawBase.replace(/[\\/]+$/, '');
+  if (!base && !win && rawBase.startsWith('/')) {
+    return `/${sub}`;
   }
-  const ups = new Array(docParts.length - common).fill('..');
-  const rest = imgParts.slice(common);
-  const rel = [...ups, ...rest].join('/');
-  return rel.startsWith('.') ? rel : `./${rel}`;
+  return `${base}${sep}${sub}`;
+}
+
+function formatNativeRelPath(relPath, rootPath) {
+  const sep = usesBackslash(rootPath) ? '\\' : '/';
+  return String(relPath || '').replace(/[\\/]+/g, sep);
 }
 
 function replaceTextareaSelection(ta, nextText, selectMode = 'end') {
@@ -82,10 +85,10 @@ function applyTextareaLinePrefix(ta, prefix, stripPattern = null) {
 
   const nextLines = lines.map((line, idx) => {
     const resolvedPrefix = typeof prefix === 'function' ? prefix(idx) : prefix;
-    const cleaned = stripPattern ? line.replace(stripPattern, '') : line;
-    if (resolvedPrefix && cleaned === line && line.startsWith(resolvedPrefix)) {
+    if (resolvedPrefix && line.startsWith(resolvedPrefix)) {
       return line.slice(resolvedPrefix.length);
     }
+    const cleaned = stripPattern ? line.replace(stripPattern, '') : line;
     return `${resolvedPrefix}${cleaned}`;
   });
 
@@ -95,7 +98,7 @@ function applyTextareaLinePrefix(ta, prefix, stripPattern = null) {
   ta.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-export function initContextMenu({ getState, getRichController }) {
+export function initContextMenu({ getState, getRichController, onTogglePinDirectory }) {
   const menu = $('#ctxMenu');
   const content = $('#content');
   if (!menu || !content) return;
@@ -315,7 +318,8 @@ export function initContextMenu({ getState, getRichController }) {
           return;
         }
         const name = rel.split('/').pop() || 'image';
-        replaceTextareaSelection(ta, `![${name}](${rel})`, 'end');
+        const encodedRel = encodeMarkdownImagePath(rel);
+        replaceTextareaSelection(ta, `![${name}](${encodedRel})`, 'end');
         break;
       }
       case 'hr':
@@ -323,19 +327,31 @@ export function initContextMenu({ getState, getRichController }) {
         break;
       case 'copy':
         if (selected) {
-          await writeClipboard(selected);
+          try {
+            await writeClipboard(selected);
+          } catch (err) {
+            toast('复制失败：' + (err?.message || err));
+          }
         }
         break;
       case 'cut':
         if (selected) {
-          await writeClipboard(selected);
-          replaceTextareaSelection(ta, '', 'end');
+          try {
+            await writeClipboard(selected);
+            replaceTextareaSelection(ta, '', 'end');
+          } catch (err) {
+            toast('剪切失败：' + (err?.message || err));
+          }
         }
         break;
       case 'paste':
       case 'pastePlain': {
-        const text = await readClipboard();
-        if (text) replaceTextareaSelection(ta, text, 'end');
+        try {
+          const text = await readClipboard();
+          if (text) replaceTextareaSelection(ta, text, 'end');
+        } catch (err) {
+          toast('读取剪贴板失败：' + (err?.message || err));
+        }
         break;
       }
       case 'selectAll':
@@ -359,7 +375,11 @@ export function initContextMenu({ getState, getRichController }) {
 
     if (ctx.kind === 'readonly') {
       if (action === 'copy' && ctx.selectionText) {
-        await writeClipboard(ctx.selectionText);
+        try {
+          await writeClipboard(ctx.selectionText);
+        } catch (err) {
+          toast('复制失败：' + (err?.message || err));
+        }
       } else if (action === 'selectAll' && ctx.rootEl) {
         const sel = window.getSelection();
         if (sel) {
@@ -397,7 +417,13 @@ export function initContextMenu({ getState, getRichController }) {
         } catch {}
         if (!ok) {
           const text = ed.state.doc.textBetween(from, to, '\n');
-          if (text) await writeClipboard(text);
+          if (text) {
+            try {
+              await writeClipboard(text);
+            } catch (err) {
+              toast('复制失败：' + (err?.message || err));
+            }
+          }
         }
         break;
       }
@@ -411,7 +437,12 @@ export function initContextMenu({ getState, getRichController }) {
           ok = document.execCommand('copy');
         } catch {}
         if (!ok && text) {
-          await writeClipboard(text);
+          try {
+            await writeClipboard(text);
+          } catch (err) {
+            toast('剪切失败：' + (err?.message || err));
+            return;
+          }
         }
         ed.chain().focus().deleteSelection().run();
         break;
@@ -503,6 +534,7 @@ export function initContextMenu({ getState, getRichController }) {
 
   content.addEventListener('contextmenu', (e) => {
     if (e.target.closest('.welcome')) return;
+    hideSbMenu();
 
     const st = getState();
     const ta =
@@ -564,19 +596,189 @@ export function initContextMenu({ getState, getRichController }) {
     }
   });
 
+  const sbMenu = $('#sbCtxMenu');
+  const sidebarEl = $('#sidebar');
+  const fileListEl = $('#fileList');
+  const pinnedListEl = $('#pinnedList');
+  const revealLabelEl = $('#sbCtxRevealLabel');
+  const sbPinBtn = $('#sbCtxPinBtn');
+  const sbPinSep = $('#sbCtxPinSep');
+  const sbPinLabel = $('#sbCtxPinLabel');
+  const sbPinIco = $('#sbCtxPinIco');
+  if (revealLabelEl) {
+    revealLabelEl.textContent = getRevealLabel();
+  }
+
+  const PIN_SVG =
+    '<svg viewBox="0 0 16 16" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5l4 4-1.6 1.6-2.2-.6-2.1 2.1.7 2.6-1.2 1.2-4.5-4.5 1.2-1.2 2.6.7 2.1-2.1-.6-2.2 1.6-1.6z"/><path d="M4.85 11.15L2.2 13.8"/></svg>';
+  const UNPIN_SVG =
+    '<svg viewBox="0 0 16 16" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5l4 4-1.6 1.6-2.2-.6-2.1 2.1.7 2.6-1.2 1.2-4.5-4.5 1.2-1.2 2.6.7 2.1-2.1-.6-2.2 1.6-1.6z"/><path d="M4.85 11.15L2.2 13.8"/><path d="M2.2 2.2l11.6 11.6"/></svg>';
+
+  let sbCtxTarget = null; // { absPath, relPath, rowEl, pinInfo }
+
+  const clearSbTargetHighlight = () => {
+    if (sbCtxTarget?.rowEl) {
+      sbCtxTarget.rowEl.classList.remove('ctx-target');
+    }
+  };
+
+  function hideSbMenu() {
+    if (!sbMenu || sbMenu.hidden) return;
+    clearSbTargetHighlight();
+    sbMenu.hidden = true;
+    sbCtxTarget = null;
+  }
+
+  const positionSbMenu = (x, y) => {
+    if (!sbMenu) return;
+    sbMenu.style.left = '0px';
+    sbMenu.style.top = '0px';
+    sbMenu.hidden = false;
+
+    const rect = sbMenu.getBoundingClientRect();
+    const pad = 8;
+    const left = Math.max(pad, Math.min(x, window.innerWidth - rect.width - pad));
+    const top = Math.max(pad, Math.min(y, window.innerHeight - rect.height - pad));
+    sbMenu.style.left = `${left}px`;
+    sbMenu.style.top = `${top}px`;
+  };
+
+  sidebarEl?.addEventListener('contextmenu', (e) => {
+    if (e.target.closest('input, textarea')) return;
+    e.preventDefault();
+    hideMenu();
+
+    const st = getState();
+    const fileRow = e.target.closest('.file-item');
+    const dirRow = !fileRow ? e.target.closest('.tree-dir, .pinned-dir-root') : null;
+    const wsRow = !fileRow && !dirRow ? e.target.closest('.ws-root') : null;
+    const rowEl = fileRow || dirRow || wsRow;
+
+    if (!rowEl || e.target.closest('[data-ws-remove], [data-unpin-kind]')) {
+      hideSbMenu();
+      return;
+    }
+
+    let absPath = '';
+    let relPath = '';
+    let pinInfo = null;
+    if (fileRow) {
+      const rel = fileRow.getAttribute('data-path') || '';
+      const wsBase = fileRow.getAttribute('data-ws') || st.rootPath;
+      if (!rel || !wsBase) return;
+      absPath = joinNativePath(wsBase, rel);
+      relPath = formatNativeRelPath(rel, wsBase);
+    } else if (dirRow) {
+      const rel = dirRow.getAttribute('data-dir') || '';
+      const wsBase = dirRow.getAttribute('data-ws') || st.rootPath;
+      if (!rel || !wsBase) return;
+      absPath = joinNativePath(wsBase, rel);
+      relPath = formatNativeRelPath(rel, wsBase);
+      const label = rel.split('/').filter(Boolean).pop() || rel;
+      pinInfo = {
+        kind: 'dir',
+        wsPath: wsBase,
+        dirPath: rel,
+        label,
+        pinned: isDirectoryPinned(st, 'dir', wsBase, rel),
+      };
+    } else if (wsRow) {
+      const wsPath = wsRow.getAttribute('data-ws-path') || '';
+      if (!wsPath) return;
+      absPath = wsPath;
+      relPath = wsPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || wsPath;
+      pinInfo = {
+        kind: 'ws',
+        wsPath,
+        dirPath: '',
+        label: relPath,
+        pinned: isDirectoryPinned(st, 'ws', wsPath, ''),
+      };
+    }
+
+    if (sbPinBtn && sbPinSep) {
+      if (pinInfo) {
+        sbPinBtn.hidden = false;
+        sbPinSep.hidden = false;
+        if (sbPinLabel) sbPinLabel.textContent = pinInfo.pinned ? '取消置顶' : '置顶';
+        if (sbPinIco) sbPinIco.innerHTML = pinInfo.pinned ? UNPIN_SVG : PIN_SVG;
+      } else {
+        sbPinBtn.hidden = true;
+        sbPinSep.hidden = true;
+      }
+    }
+
+    clearSbTargetHighlight();
+    rowEl.classList.add('ctx-target');
+    sbCtxTarget = { absPath, relPath, rowEl, pinInfo };
+    positionSbMenu(e.clientX, e.clientY);
+  });
+
+  sbMenu?.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+  });
+
+  sbMenu?.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-sb-ctx]');
+    if (!btn) return;
+    e.stopPropagation();
+    const action = btn.getAttribute('data-sb-ctx');
+    const target = sbCtxTarget;
+    hideSbMenu();
+    if (!target) return;
+
+    if (action === 'togglePin' && target.pinInfo) {
+      await onTogglePinDirectory?.(target.pinInfo);
+    } else if (action === 'reveal') {
+      try {
+        await revealInFileManager(target.absPath);
+      } catch (err) {
+        toast('打开所在目录失败：' + (err?.message || err));
+      }
+    } else if (action === 'copyPath') {
+      try {
+        const ok = await writeClipboard(target.absPath);
+        if (ok) toast('已复制路径');
+        else toast('复制路径失败');
+      } catch (err) {
+        toast('复制路径失败：' + (err?.message || err));
+      }
+    } else if (action === 'copyRelPath') {
+      try {
+        const ok = await writeClipboard(target.relPath);
+        if (ok) toast('已复制相对路径');
+        else toast('复制相对路径失败');
+      } catch (err) {
+        toast('复制相对路径失败：' + (err?.message || err));
+      }
+    }
+  });
+
   document.addEventListener('mousedown', (e) => {
     if (!menu.hidden && !e.target.closest('#ctxMenu')) {
       hideMenu();
     }
+    if (sbMenu && !sbMenu.hidden && !e.target.closest('#sbCtxMenu')) {
+      hideSbMenu();
+    }
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !menu.hidden) {
+    if (e.key === 'Escape' && (!menu.hidden || (sbMenu && !sbMenu.hidden))) {
       e.preventDefault();
       e.stopPropagation();
       hideMenu();
+      hideSbMenu();
     }
   });
-  content.addEventListener('scroll', hideMenu, { passive: true });
-  window.addEventListener('blur', hideMenu);
-  window.addEventListener('resize', hideMenu);
+  content.addEventListener('scroll', hideMenu, { passive: true, capture: true });
+  fileListEl?.addEventListener('scroll', hideSbMenu, { passive: true });
+  pinnedListEl?.addEventListener('scroll', hideSbMenu, { passive: true });
+  window.addEventListener('blur', () => {
+    hideMenu();
+    hideSbMenu();
+  });
+  window.addEventListener('resize', () => {
+    hideMenu();
+    hideSbMenu();
+  });
 }

@@ -1,41 +1,17 @@
-import { $, $$, copyText, resolveRelPath, toast } from './utils.js';
+import {
+  $,
+  $$,
+  buildRelativeImgPath,
+  copyText,
+  encodeMarkdownImagePath,
+  resolveRelPath,
+  toast,
+} from './utils.js';
 import { pickImageFile, toSpecAssetUrl } from './ipc.js';
-
-let mmdNodeSeq = 0;
+import { hasMermaid, renderMermaidSvgSafe } from './mermaid-runner.js';
 
 function getRichLib() {
   return window.SpecRichEditor || null;
-}
-
-function buildRelativeImgPath(rootPath, currentRelPath, pickedAbsPath) {
-  if (!rootPath || !pickedAbsPath) return null;
-  const normRoot = rootPath.replace(/\\/g, '/').replace(/\/+$/, '');
-  const normPicked = pickedAbsPath.replace(/\\/g, '/');
-
-  const isWin = navigator.platform.toUpperCase().includes('WIN');
-  const matchesRoot = isWin
-    ? normPicked.toLowerCase().startsWith(normRoot.toLowerCase() + '/')
-    : normPicked.startsWith(normRoot + '/');
-
-  if (!matchesRoot) return null;
-
-  const targetRel = normPicked.slice(normRoot.length + 1);
-  const fromParts = (currentRelPath || '').split('/').slice(0, -1).filter(Boolean);
-  const toParts = targetRel.split('/').filter(Boolean);
-
-  let common = 0;
-  while (
-    common < fromParts.length &&
-    common < toParts.length &&
-    fromParts[common] === toParts[common]
-  ) {
-    common++;
-  }
-
-  const ups = Array(fromParts.length - common).fill('..');
-  const rest = toParts.slice(common);
-  const rel = [...ups, ...rest].join('/');
-  return rel.startsWith('..') ? rel : './' + rel;
 }
 
 function resolveDisplayImageSrc(rawSrc, currentRelPath) {
@@ -50,7 +26,7 @@ function resolveDisplayImageSrc(rawSrc, currentRelPath) {
   return resolved ? toSpecAssetUrl(resolved) : s;
 }
 
-function createSpecCodeBlock(CodeBlock, trackMermaidPromise) {
+function createSpecCodeBlock(CodeBlock, { trackMermaidPromise, mermaidViews, onMermaidRendered }) {
   return CodeBlock.extend({
     addNodeView() {
       return ({ node, editor, getPos }) => {
@@ -62,6 +38,7 @@ function createSpecCodeBlock(CodeBlock, trackMermaidPromise) {
         let svgWrap = null;
         let textarea = null;
         let toggleBtn = null;
+        let mermaidHandle = null;
 
         const renderNormalCode = () => {
           dom.className = 'code-node-wrap';
@@ -98,37 +75,44 @@ function createSpecCodeBlock(CodeBlock, trackMermaidPromise) {
           contentDOM = code;
         };
 
-        const renderMermaidSvg = () => {
+        const renderMermaidSvg = (themeOverride = null) => {
+          const targetWrap = svgWrap;
           const job = (async () => {
-            if (!svgWrap) return;
+            if (!targetWrap) return;
             const src = curNode.textContent || '';
-            if (typeof window.mermaid === 'undefined') {
-              svgWrap.innerHTML = `<pre><code>${src}</code></pre>`;
+            if (!hasMermaid()) {
+              targetWrap.textContent = '';
+              const pre = document.createElement('pre');
+              const code = document.createElement('code');
+              code.textContent = src;
+              pre.appendChild(code);
+              targetWrap.appendChild(pre);
               return;
             }
-            const dark = document.documentElement.getAttribute('data-theme') === 'dark';
-            window.mermaid.initialize({
-              startOnLoad: false,
-              securityLevel: 'strict',
-              theme: dark ? 'dark' : 'default',
-              fontFamily:
-                '-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif',
-              flowchart: { useMaxWidth: true, htmlLabels: true, curve: 'basis' },
-            });
-            mmdNodeSeq++;
-            const id = `spec-rich-mmd-${mmdNodeSeq}`;
             try {
-              const res = await window.mermaid.render(id, src);
-              svgWrap.innerHTML = res.svg + '<div class="mermaid-cap">Mermaid 流程图</div>';
+              const res = await renderMermaidSvgSafe(src, themeOverride);
+              if (targetWrap !== svgWrap || !dom.isConnected) return;
+              targetWrap.innerHTML = res.svg;
+              const cap = document.createElement('div');
+              cap.className = 'mermaid-cap';
+              cap.textContent = 'Mermaid 流程图';
+              targetWrap.appendChild(cap);
+              onMermaidRendered?.();
             } catch (err) {
-              svgWrap.innerHTML = `<div class="mermaid-err">⚠ Mermaid 渲染失败：${(err && err.message) || err}</div>`;
+              if (targetWrap !== svgWrap || !dom.isConnected) return;
+              targetWrap.textContent = '';
+              const errEl = document.createElement('div');
+              errEl.className = 'mermaid-err';
+              errEl.textContent = '⚠ Mermaid 渲染失败：' + ((err && err.message) || err);
+              targetWrap.appendChild(errEl);
+              onMermaidRendered?.();
             }
           })();
           trackMermaidPromise?.(job);
           return job;
         };
 
-        const renderMermaidView = () => {
+        const renderMermaidView = (themeOverride = null) => {
           contentDOM = null;
           dom.className = 'mermaid-node mermaid-box';
           dom.contentEditable = 'false';
@@ -150,6 +134,7 @@ function createSpecCodeBlock(CodeBlock, trackMermaidPromise) {
           dom.appendChild(bar);
 
           if (editingMermaid) {
+            svgWrap = null;
             textarea = document.createElement('textarea');
             textarea.className = 'mermaid-src-editor';
             textarea.value = curNode.textContent || '';
@@ -166,14 +151,30 @@ function createSpecCodeBlock(CodeBlock, trackMermaidPromise) {
             });
             dom.appendChild(textarea);
           } else {
+            textarea = null;
             svgWrap = document.createElement('div');
             dom.appendChild(svgWrap);
-            renderMermaidSvg();
+            return renderMermaidSvg(themeOverride);
           }
+          return Promise.resolve();
         };
 
         if ((curNode.attrs.language || '').toLowerCase() === 'mermaid') {
           renderMermaidView();
+          mermaidHandle = {
+            rerender: (themeOverride = null) => {
+              if (!editingMermaid) return renderMermaidSvg(themeOverride);
+              return Promise.resolve();
+            },
+            exitEditing: (themeOverride = null) => {
+              if (editingMermaid) {
+                editingMermaid = false;
+                return renderMermaidView(themeOverride);
+              }
+              return Promise.resolve();
+            },
+          };
+          mermaidViews?.add(mermaidHandle);
         } else {
           renderNormalCode();
         }
@@ -185,15 +186,25 @@ function createSpecCodeBlock(CodeBlock, trackMermaidPromise) {
             if (updatedNode.type !== curNode.type) return false;
             const prevLang = (curNode.attrs.language || '').toLowerCase();
             const nextLang = (updatedNode.attrs.language || '').toLowerCase();
-            if ((prevLang === 'mermaid') !== (nextLang === 'mermaid')) {
+            if (prevLang !== nextLang) {
               return false;
             }
             const textChanged = curNode.textContent !== updatedNode.textContent;
             curNode = updatedNode;
-            if (nextLang === 'mermaid' && !editingMermaid && textChanged) {
-              renderMermaidSvg();
+            if (nextLang === 'mermaid' && textChanged) {
+              if (editingMermaid && textarea && textarea.value !== updatedNode.textContent) {
+                textarea.value = updatedNode.textContent || '';
+              } else if (!editingMermaid) {
+                renderMermaidSvg();
+              }
             }
             return true;
+          },
+          destroy() {
+            if (mermaidHandle) {
+              mermaidViews?.delete(mermaidHandle);
+              mermaidHandle = null;
+            }
           },
           stopEvent(event) {
             if ((curNode.attrs.language || '').toLowerCase() === 'mermaid') {
@@ -335,11 +346,12 @@ export class RichMarkdownController {
     this.onHeadingsChange = onHeadingsChange;
     this.onNavigateLink = onNavigateLink;
     this.getWorkspaceContext = getWorkspaceContext;
-    this.baselineMd = '';
+    this.baselineMd = null;
     this.currentRelPath = '';
     this.suppressUpdate = false;
     this.wiredToolbar = false;
     this.mermaidPromises = [];
+    this.mermaidViews = new Set();
     this.toolbarRaf = 0;
     this.syncTimer = null;
     this.pendingSync = false;
@@ -351,6 +363,7 @@ export class RichMarkdownController {
     this.destroy();
     this.currentRelPath = relPath;
     this.mermaidPromises = [];
+    this.mermaidViews.clear();
     this.lastTableActive = null;
     this.lastBtnStates.clear();
 
@@ -380,8 +393,16 @@ export class RichMarkdownController {
     container.innerHTML = '<article class="md" id="richArticle"></article>';
     const mountEl = $('#richArticle', container);
 
-    const SpecCodeBlock = createSpecCodeBlock(CodeBlock, (p) => {
-      this.mermaidPromises.push(p);
+    const SpecCodeBlock = createSpecCodeBlock(CodeBlock, {
+      trackMermaidPromise: (p) => {
+        this.mermaidPromises.push(p);
+      },
+      mermaidViews: this.mermaidViews,
+      onMermaidRendered: () => {
+        if (this.editor && !this.suppressUpdate) {
+          this.syncHeadings();
+        }
+      },
     });
     const SpecImage = createSpecImage(Image, () => this.currentRelPath);
     const detailsExts = createDetailsExtensions(Node, mergeAttributes);
@@ -434,7 +455,7 @@ export class RichMarkdownController {
       },
     });
 
-    this.baselineMd = isAlreadyDirty ? '' : this.getMarkdown();
+    this.baselineMd = isAlreadyDirty ? null : this.getMarkdown();
     this.suppressUpdate = false;
 
     this.wireClickHandling(mountEl);
@@ -442,6 +463,14 @@ export class RichMarkdownController {
     this.setToolbarVisible(true);
     this.syncToolbarState();
     this.syncHeadings(isAlreadyDirty ? undefined : markdownText);
+  }
+
+  discardPendingSync() {
+    if (this.syncTimer) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
+    this.pendingSync = false;
   }
 
   flushPendingSync() {
@@ -452,7 +481,7 @@ export class RichMarkdownController {
     if (!this.pendingSync || !this.editor) return;
     this.pendingSync = false;
     const nextMd = this.getMarkdown();
-    const changed = nextMd !== this.baselineMd;
+    const changed = this.baselineMd === null || nextMd !== this.baselineMd;
     this.onDirtyChange?.(nextMd, changed, this.currentRelPath);
     this.syncHeadings(nextMd);
   }
@@ -466,30 +495,32 @@ export class RichMarkdownController {
     return this.editor ? $('#richArticle') : null;
   }
 
-  markSaved() {
+  markSaved(savedMd = null) {
     if (!this.editor) return;
     this.pendingSync = false;
     if (this.syncTimer) {
       clearTimeout(this.syncTimer);
       this.syncTimer = null;
     }
-    this.baselineMd = this.getMarkdown();
+    this.baselineMd = savedMd !== null ? savedMd : this.getMarkdown();
   }
 
-  rerenderMermaid() {
-    if (!this.editor) return;
-    const art = this.getRootElement();
-    if (!art) return;
-    this.flushPendingSync();
-    // Re-trigger mermaid nodes by reading current markdown and resetting without marking dirty
-    const curMd = this.getMarkdown();
-    const prevBase = this.baselineMd;
-    const wasDirty = curMd !== prevBase;
-    this.suppressUpdate = true;
-    this.editor.commands.setContent(curMd);
-    this.baselineMd = wasDirty ? prevBase : this.getMarkdown();
-    this.suppressUpdate = false;
-    this.syncHeadings(curMd);
+  async rerenderMermaid(themeOverride = null) {
+    if (!this.editor || !this.mermaidViews.size) return;
+    const jobs = [];
+    for (const view of Array.from(this.mermaidViews)) {
+      jobs.push(view.rerender(themeOverride));
+    }
+    await Promise.allSettled(jobs);
+  }
+
+  async exitMermaidEditing(themeOverride = null) {
+    if (!this.editor || !this.mermaidViews.size) return;
+    const jobs = [];
+    for (const view of Array.from(this.mermaidViews)) {
+      jobs.push(view.exitEditing(themeOverride));
+    }
+    await Promise.allSettled(jobs);
   }
 
   setToolbarVisible(visible) {
@@ -757,10 +788,11 @@ export class RichMarkdownController {
     }
 
     const fileName = rel.split('/').pop() || 'image';
+    const encodedRel = encodeMarkdownImagePath(rel);
     this.editor
       ?.chain()
       .focus()
-      .setImage({ src: rel, relSrc: rel, alt: fileName })
+      .setImage({ src: encodedRel, relSrc: encodedRel, alt: fileName })
       .run();
   }
 
@@ -854,6 +886,7 @@ export class RichMarkdownController {
     }
     this.lastBtnStates.clear();
     this.lastTableActive = null;
+    this.mermaidViews.clear();
     this.setToolbarVisible(false);
     if (this.editor) {
       this.editor.destroy();
