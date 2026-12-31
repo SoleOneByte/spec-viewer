@@ -105,6 +105,19 @@ export async function pickSaveReviewPath(defaultPath) {
   });
 }
 
+export async function confirmAction(message, title = 'Spec 阅读器') {
+  const tauri = getTauri();
+  if (tauri?.dialog?.confirm) {
+    return !!(await tauri.dialog.confirm(message, {
+      title,
+      kind: 'warning',
+      okLabel: '仍要保存',
+      cancelLabel: '取消保存',
+    }));
+  }
+  return typeof window.confirm === 'function' ? window.confirm(message) : false;
+}
+
 export async function openExternalUrl(url) {
   const tauri = getTauri();
   if (tauri?.opener?.openUrl) {

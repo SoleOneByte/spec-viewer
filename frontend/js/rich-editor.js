@@ -14,6 +14,393 @@ function getRichLib() {
   return window.SpecRichEditor || null;
 }
 
+export function extractFrontmatter(markdownText) {
+  const src = String(markdownText ?? '');
+  const m = src.match(/^(---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$))/);
+  if (!m) {
+    return { frontmatter: '', body: src };
+  }
+  const rest = src.slice(m[1].length);
+  const lead = rest.match(/^\r?\n+/);
+  const prefix = m[1] + (lead ? lead[0] : '');
+  return {
+    frontmatter: prefix,
+    body: src.slice(prefix.length),
+  };
+}
+
+function collectMarkdownStats(md) {
+  const text = String(md ?? '');
+  const lines = text.split(/\r?\n/);
+  let nonEmptyLines = 0;
+  let headings = 0;
+  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed) nonEmptyLines++;
+    const fenceMatch = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const ch = fenceMatch[1][0];
+      const len = fenceMatch[1].length;
+      if (!inFence) {
+        inFence = true;
+        fenceChar = ch;
+        fenceLen = len;
+      } else if (ch === fenceChar && len >= fenceLen && trimmed.replace(new RegExp(`^${ch}+`), '').trim() === '') {
+        inFence = false;
+      }
+      continue;
+    }
+    if (!inFence && /^\s{0,3}#{1,6}(?:\s|$)/.test(line)) {
+      headings++;
+    }
+  }
+
+  const nonWsChars = text.replace(/\s+/g, '').length;
+  return {
+    totalLines: lines.length,
+    nonEmptyLines,
+    headings,
+    nonWsChars,
+  };
+}
+
+export function analyzeMarkdownLoss(originalMd, nextMd, { strict = false } = {}) {
+  const before = collectMarkdownStats(originalMd);
+  const after = collectMarkdownStats(nextMd);
+  if (before.nonWsChars < 40) return null;
+
+  const lostChars = before.nonWsChars - after.nonWsChars;
+  const lostLines = before.nonEmptyLines - after.nonEmptyLines;
+  const lostHeadings = before.headings - after.headings;
+  const charRatio = before.nonWsChars > 0 ? lostChars / before.nonWsChars : 0;
+  const lineRatio = before.nonEmptyLines > 0 ? lostLines / before.nonEmptyLines : 0;
+
+  const triggered = strict
+    ? (lostHeadings >= 1 && lostChars >= 20) ||
+      (charRatio >= 0.15 && lostChars >= 80) ||
+      (lineRatio >= 0.2 && lostLines >= 5)
+    : (lostHeadings >= 2 && lostLines >= 10) ||
+      (charRatio >= 0.25 && lostChars >= 120) ||
+      (lineRatio >= 0.3 && lostLines >= 15);
+
+  if (!triggered) return null;
+  return {
+    before,
+    after,
+    lostChars,
+    lostLines,
+    lostHeadings,
+    charRatio,
+    lineRatio,
+  };
+}
+
+function computeFenceForCode(text) {
+  let maxRun = 0;
+  const matches = String(text || '').match(/`+/g);
+  if (matches) {
+    for (const m of matches) {
+      if (m.length > maxRun) maxRun = m.length;
+    }
+  }
+  return '`'.repeat(Math.max(3, maxRun + 1));
+}
+
+function escapeTableCellPipes(cellMd) {
+  return String(cellMd || '').replace(/(^|[^\\])\|/g, '$1\\|');
+}
+
+function isSimpleMarkdownTable(tableNode) {
+  const rows = tableNode?.content?.content || [];
+  if (!rows.length) return false;
+  const hasSpan = (cell) => (cell.attrs?.colspan || 1) > 1 || (cell.attrs?.rowspan || 1) > 1;
+  const firstCells = rows[0]?.content?.content || [];
+  if (!firstCells.length || firstCells.some((c) => c.type.name !== 'tableHeader' || hasSpan(c))) {
+    return false;
+  }
+  for (let i = 1; i < rows.length; i++) {
+    const cells = rows[i]?.content?.content || [];
+    if (cells.some((c) => c.type.name === 'tableHeader' || hasSpan(c))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function createSpecTable(Table) {
+  return Table.extend({
+    addStorage() {
+      return {
+        markdown: {
+          serialize(state, node, parent) {
+            if (!isSimpleMarkdownTable(node)) {
+              // Fallback to safe HTML for merged colspan/rowspan tables
+              const rows = node.content?.content || [];
+              state.write('<table>\n');
+              rows.forEach((row) => {
+                state.write('<tr>');
+                (row.content?.content || []).forEach((cell) => {
+                  const tag = cell.type.name === 'tableHeader' ? 'th' : 'td';
+                  const attrs = [];
+                  if (cell.attrs?.colspan > 1) attrs.push(`colspan="${cell.attrs.colspan}"`);
+                  if (cell.attrs?.rowspan > 1) attrs.push(`rowspan="${cell.attrs.rowspan}"`);
+                  const open = attrs.length ? `<${tag} ${attrs.join(' ')}>` : `<${tag}>`;
+                  state.write(open);
+                  const savedOut = state.out;
+                  const savedStart = state.startOfLine;
+                  const savedClosed = state.closed;
+                  const savedInTable = state.inTable;
+                  state.out = '';
+                  state.startOfLine = true;
+                  state.closed = null;
+                  state.inTable = true;
+                  cell.forEach((child, _off, idx) => {
+                    if (idx > 0) state.write('<br>');
+                    if (child.inlineContent) state.renderInline(child, false);
+                    else state.render(child, cell, idx);
+                  });
+                  const cellStr = state.out.trim();
+                  state.out = savedOut;
+                  state.startOfLine = savedStart;
+                  state.closed = savedClosed;
+                  state.inTable = savedInTable;
+                  state.write(`${cellStr}</${tag}>`);
+                });
+                state.write('</tr>\n');
+              });
+              state.write('</table>');
+              state.closeBlock(node);
+              return;
+            }
+
+            const prevInTable = state.inTable;
+            state.inTable = true;
+            node.forEach((row, _rowOffset, rowIndex) => {
+              state.write('| ');
+              row.forEach((cell, _cellOffset, cellIndex) => {
+                if (cellIndex > 0) state.write(' | ');
+                const parts = [];
+                cell.forEach((child, _childOffset, childIndex) => {
+                  if (child.childCount === 0 && !child.textContent) return;
+                  const savedOut = state.out;
+                  const savedStart = state.startOfLine;
+                  const savedClosed = state.closed;
+                  state.out = '';
+                  state.startOfLine = true;
+                  state.closed = null;
+                  if (child.inlineContent) {
+                    state.renderInline(child, false);
+                  } else {
+                    state.render(child, cell, childIndex);
+                  }
+                  const rendered = state.out.trim().replace(/\r?\n/g, '<br>');
+                  state.out = savedOut;
+                  state.startOfLine = savedStart;
+                  state.closed = savedClosed;
+                  if (Array.isArray(state.inlines)) state.inlines.length = 0;
+                  if (rendered) parts.push(rendered);
+                });
+                const cellOut = escapeTableCellPipes(parts.join('<br>'));
+                if (cellOut) state.write(cellOut);
+              });
+              state.write(' |');
+              state.ensureNewLine();
+              if (rowIndex === 0) {
+                const sep = Array.from({ length: row.childCount }, () => '---').join(' | ');
+                state.write(`| ${sep} |`);
+                state.ensureNewLine();
+              }
+            });
+            state.closeBlock(node);
+            state.inTable = prevInTable;
+            if (Array.isArray(state.inlines)) state.inlines.length = 0;
+          },
+          parse: {},
+        },
+      };
+    },
+  });
+}
+
+function registerSafeMarkdownRules(md) {
+  if (!md || md.__specSafeRulesInstalled) return;
+  md.__specSafeRulesInstalled = true;
+
+  // Support <br>, <br/>, <br /> outside code blocks & inline code while keeping html: false
+  md.inline.ruler.before('text', 'spec_br', (state, silent) => {
+    if (state.src.charCodeAt(state.pos) !== 0x3c) return false;
+    const match = state.src.slice(state.pos).match(/^<br\s*\/?>/i);
+    if (!match) return false;
+    if (!silent) {
+      state.push('hardbreak', 'br', 0);
+    }
+    state.pos += match[0].length;
+    return true;
+  });
+
+  // Support ONLY balanced <details>...</details> blocks; unclosed tags stay as safe literal text
+  md.block.ruler.before('html_block', 'spec_details', (state, startLine, endLine, silent) => {
+    const startPos = state.bMarks[startLine] + state.tShift[startLine];
+    const startMax = state.eMarks[startLine];
+    const firstLine = state.src.slice(startPos, startMax);
+    const openMatch = firstLine.match(/^<details(?:\s[^>]*)?>/i);
+    if (!openMatch) return false;
+
+    let depth = 0;
+    let closeLine = -1;
+    let closeTagEndCol = -1;
+    let inFence = false;
+    let fenceChar = '';
+    let fenceLen = 0;
+
+    for (let line = startLine; line < endLine; line++) {
+      const pos = state.bMarks[line] + state.tShift[line];
+      const max = state.eMarks[line];
+      const text = state.src.slice(pos, max);
+
+      const fm = text.match(/^\s{0,3}(`{3,}|~{3,})/);
+      if (fm) {
+        const ch = fm[1][0];
+        const len = fm[1].length;
+        if (!inFence) {
+          inFence = true;
+          fenceChar = ch;
+          fenceLen = len;
+        } else if (ch === fenceChar && len >= fenceLen && text.trim().replace(new RegExp(`^${ch}+`), '').trim() === '') {
+          inFence = false;
+        }
+        continue;
+      }
+      if (inFence) continue;
+
+      const re = /<details(?:\s[^>]*)?>|<\/details\s*>/gi;
+      let m;
+      while ((m = re.exec(text)) !== null) {
+        if (m[0].toLowerCase().startsWith('</')) {
+          depth--;
+          if (depth === 0) {
+            closeLine = line;
+            closeTagEndCol = m.index + m[0].length;
+            break;
+          }
+        } else {
+          depth++;
+        }
+      }
+      if (closeLine >= 0) break;
+    }
+
+    if (closeLine < 0) return false;
+    if (silent) return true;
+
+    const rawStart = startPos + openMatch[0].length;
+    const closeLineStart = state.bMarks[closeLine] + state.tShift[closeLine];
+    const closeTagStart = closeLineStart + closeTagEndCol - '</details>'.length;
+    const rawSlice = state.src.slice(rawStart, closeLineStart + closeTagEndCol);
+    const innerRaw = rawSlice.replace(/<\/details\s*>$/i, '').trim();
+
+    let summaryText = '';
+    let bodyMd = innerRaw;
+    const sumMatch = innerRaw.match(/^<summary(?:\s[^>]*)?>([\s\S]*?)<\/summary\s*>/i);
+    if (sumMatch) {
+      summaryText = sumMatch[1].trim();
+      bodyMd = innerRaw.slice(sumMatch[0].length).trim();
+    }
+
+    const detailsOpen = state.push('spec_details_open', 'details', 1);
+    detailsOpen.block = true;
+    detailsOpen.attrSet('class', 'md-details');
+    detailsOpen.map = [startLine, closeLine + 1];
+
+    const summaryOpen = state.push('spec_summary_open', 'summary', 1);
+    summaryOpen.attrSet('class', 'md-details-summary');
+    if (summaryText) {
+      const inlineTok = state.push('inline', '', 0);
+      inlineTok.content = summaryText;
+      inlineTok.children = [];
+    }
+    state.push('spec_summary_close', 'summary', -1);
+
+    const bodyOpen = state.push('spec_details_body_open', 'div', 1);
+    bodyOpen.block = true;
+    bodyOpen.attrSet('class', 'md-details-body');
+    const bodyTokens = [];
+    state.md.block.parse(bodyMd || '\n', state.md, state.env || {}, bodyTokens);
+    for (const tok of bodyTokens) {
+      state.tokens.push(tok);
+    }
+    state.push('spec_details_body_close', 'div', -1);
+
+    state.push('spec_details_close', 'details', -1);
+
+    const trailing = state.src.slice(closeLineStart + closeTagEndCol, state.eMarks[closeLine]).trim();
+    if (trailing && closeTagStart >= rawStart) {
+      const extraTokens = [];
+      state.md.block.parse(trailing, state.md, state.env || {}, extraTokens);
+      for (const tok of extraTokens) {
+        state.tokens.push(tok);
+      }
+    }
+
+    state.line = closeLine + 1;
+    return true;
+  });
+}
+
+function patchMarkdownSerializer(editor) {
+  const serializer = editor?.storage?.markdown?.serializer;
+  if (!serializer || serializer.__specPatched) return;
+  serializer.__specPatched = true;
+
+  const origSerialize = serializer.serialize.bind(serializer);
+  const origNodesGetter = Object.getOwnPropertyDescriptor(
+    Object.getPrototypeOf(serializer),
+    'nodes'
+  )?.get;
+
+  if (origNodesGetter) {
+    Object.defineProperty(serializer, 'nodes', {
+      configurable: true,
+      get() {
+        const nodes = origNodesGetter.call(this);
+        // Preserve literal < and > in plain text instead of mangling to &lt; / &gt;
+        nodes.text = (state, node) => {
+          state.text(node.text);
+        };
+        // Emit <br> inside Markdown tables even with html: false (avoids [hardBreak] placeholder)
+        nodes.hardBreak = (state, node, parent, index) => {
+          for (let i = index + 1; i < parent.childCount; i++) {
+            if (parent.child(i).type !== node.type) {
+              state.write(state.inTable ? '<br>' : '\\\n');
+              return;
+            }
+          }
+        };
+        // Neutralize tiptap-markdown's buggy oc.render / I6 post-pass which corrupts
+        // bold/italic markers because modern prosemirror-markdown buffers inlineContext
+        for (const key of Object.keys(nodes)) {
+          const fn = nodes[key];
+          if (typeof fn !== 'function') continue;
+          nodes[key] = function wrappedNodeSerializer(state, node, parent, index) {
+            const res = fn.call(this, state, node, parent, index);
+            if (Array.isArray(state.inlines)) {
+              state.inlines.length = 0;
+            }
+            return res;
+          };
+        }
+        return nodes;
+      },
+    });
+  }
+
+  serializer.serialize = (content) => origSerialize(content);
+}
+
 function resolveDisplayImageSrc(rawSrc, currentRelPath) {
   const s = (rawSrc || '').trim();
   if (!s) return '';
@@ -28,6 +415,31 @@ function resolveDisplayImageSrc(rawSrc, currentRelPath) {
 
 function createSpecCodeBlock(CodeBlock, { trackMermaidPromise, mermaidViews, onMermaidRendered }) {
   return CodeBlock.extend({
+    addStorage() {
+      return {
+        markdown: {
+          serialize(state, node) {
+            const text = node.textContent || '';
+            const fence = computeFenceForCode(text);
+            state.write(fence + (node.attrs.language || '') + '\n');
+            state.text(text, false);
+            state.ensureNewLine();
+            state.write(fence);
+            state.closeBlock(node);
+          },
+          parse: {
+            setup(markdownit) {
+              markdownit.set({
+                langPrefix: this.options?.languageClassPrefix ?? 'language-',
+              });
+            },
+            updateDOM(element) {
+              element.innerHTML = element.innerHTML.replace(/\n<\/code><\/pre>/g, '</code></pre>');
+            },
+          },
+        },
+      };
+    },
     addNodeView() {
       return ({ node, editor, getPos }) => {
         let curNode = node;
@@ -141,13 +553,15 @@ function createSpecCodeBlock(CodeBlock, { trackMermaidPromise, mermaidViews, onM
             textarea.addEventListener('input', () => {
               const pos = typeof getPos === 'function' ? getPos() : null;
               if (pos == null) return;
+              const liveNode = editor.state.doc.nodeAt(pos);
+              if (!liveNode || liveNode.type !== curNode.type) return;
               const val = textarea.value;
               const { tr, schema } = editor.state;
               const nextNode = schema.nodes.codeBlock.create(
                 { language: 'mermaid' },
                 val ? schema.text(val) : undefined
               );
-              editor.view.dispatch(tr.replaceWith(pos, pos + curNode.nodeSize, nextNode));
+              editor.view.dispatch(tr.replaceWith(pos, pos + liveNode.nodeSize, nextNode));
             });
             dom.appendChild(textarea);
           } else {
@@ -284,7 +698,11 @@ function createDetailsExtensions(Node, mergeAttributes) {
             node.forEach((child) => state.render(child, node));
             state.write('</details>\n\n');
           },
-          parse: {},
+          parse: {
+            setup(md) {
+              registerSafeMarkdownRules(md);
+            },
+          },
         },
       };
     },
@@ -340,13 +758,16 @@ function createDetailsExtensions(Node, mergeAttributes) {
 }
 
 export class RichMarkdownController {
-  constructor({ onDirtyChange, onHeadingsChange, onNavigateLink, getWorkspaceContext }) {
+  constructor({ onDirtyChange, onHeadingsChange, onNavigateLink, onRoundTripLoss, getWorkspaceContext }) {
     this.editor = null;
     this.onDirtyChange = onDirtyChange;
     this.onHeadingsChange = onHeadingsChange;
     this.onNavigateLink = onNavigateLink;
+    this.onRoundTripLoss = onRoundTripLoss;
     this.getWorkspaceContext = getWorkspaceContext;
     this.baselineMd = null;
+    this.frontmatter = '';
+    this.loadLossInfo = null;
     this.currentRelPath = '';
     this.suppressUpdate = false;
     this.wiredToolbar = false;
@@ -366,6 +787,7 @@ export class RichMarkdownController {
     this.mermaidViews.clear();
     this.lastTableActive = null;
     this.lastBtnStates.clear();
+    this.loadLossInfo = null;
 
     const lib = getRichLib();
     if (!lib) {
@@ -393,6 +815,9 @@ export class RichMarkdownController {
     container.innerHTML = '<article class="md" id="richArticle"></article>';
     const mountEl = $('#richArticle', container);
 
+    const { frontmatter, body } = extractFrontmatter(markdownText);
+    this.frontmatter = frontmatter;
+
     const SpecCodeBlock = createSpecCodeBlock(CodeBlock, {
       trackMermaidPromise: (p) => {
         this.mermaidPromises.push(p);
@@ -405,6 +830,7 @@ export class RichMarkdownController {
       },
     });
     const SpecImage = createSpecImage(Image, () => this.currentRelPath);
+    const SpecTable = createSpecTable(Table);
     const detailsExts = createDetailsExtensions(Node, mergeAttributes);
 
     this.suppressUpdate = true;
@@ -421,10 +847,10 @@ export class RichMarkdownController {
           autolink: true,
           linkOnPaste: true,
         }),
-        SpecImage.configure({ inline: false, allowBase64: true }),
+        SpecImage.configure({ inline: true, allowBase64: true }),
         TaskList,
         TaskItem.configure({ nested: true }),
-        Table.configure({ resizable: false }),
+        SpecTable.configure({ resizable: false }),
         TableRow,
         TableHeader,
         TableCell,
@@ -433,14 +859,14 @@ export class RichMarkdownController {
         }),
         ...detailsExts,
         Markdown.configure({
-          html: true,
+          html: false,
           tightLists: true,
           bulletListMarker: '-',
           transformPastedText: true,
           transformCopiedText: true,
         }),
       ],
-      content: markdownText,
+      content: body,
       onSelectionUpdate: () => {
         this.scheduleToolbarSync();
       },
@@ -455,8 +881,19 @@ export class RichMarkdownController {
       },
     });
 
-    this.baselineMd = isAlreadyDirty ? null : this.getMarkdown();
+    patchMarkdownSerializer(this.editor);
+    const roundTripped = this.getMarkdown();
+    this.baselineMd = isAlreadyDirty ? null : roundTripped;
     this.suppressUpdate = false;
+
+    if (!isAlreadyDirty) {
+      const loss = analyzeMarkdownLoss(markdownText, roundTripped, { strict: true });
+      if (loss) {
+        this.loadLossInfo = loss;
+        console.warn('WYSIWYG round-trip content loss detected:', loss);
+        this.onRoundTripLoss?.(loss, relPath);
+      }
+    }
 
     this.wireClickHandling(mountEl);
     this.wireToolbarOnce();
@@ -488,7 +925,8 @@ export class RichMarkdownController {
 
   getMarkdown() {
     if (!this.editor) return '';
-    return this.editor.storage.markdown.getMarkdown();
+    const bodyMd = this.editor.storage.markdown.getMarkdown();
+    return this.frontmatter ? `${this.frontmatter}${bodyMd}` : bodyMd;
   }
 
   getRootElement() {
@@ -892,6 +1330,8 @@ export class RichMarkdownController {
       this.editor.destroy();
       this.editor = null;
     }
+    this.frontmatter = '';
+    this.loadLossInfo = null;
     this.currentRelPath = '';
   }
 }

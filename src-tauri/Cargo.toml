@@ -1,6 +1,6 @@
 [package]
 name = "spec-viewer"
-version = "0.1.0"
+version = "0.1.1"
 description = "Cross-platform read-only Markdown & Mermaid specification viewer"
 authors = ["spec-viewer"]
 edition = "2021"

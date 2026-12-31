@@ -16,6 +16,7 @@ import {
   clearRecentFiles,
   clearRecentWorkspaces,
   closeWorkspace,
+  confirmAction,
   exportHtml,
   exportPdf,
   formatError,
@@ -66,7 +67,7 @@ import {
   updateSidebarSelection,
 } from './sidebar.js';
 import { closeSearchModal, initDocSearchHighlighter, openSearchModal, runSearch } from './search.js';
-import { RichMarkdownController } from './rich-editor.js';
+import { analyzeMarkdownLoss, RichMarkdownController } from './rich-editor.js';
 import { initContextMenu } from './context-menu.js';
 import { initReviewComments } from './comments.js';
 import { initUpdater } from './updater.js';
@@ -144,6 +145,12 @@ const richCtrl = new RichMarkdownController({
     if (entry) updateDocHeader(entry, mdText, art, state.rootName, state.isSingleFile);
     reviewComments?.refreshOverlays();
     docSearch?.refresh();
+  },
+  onRoundTripLoss: (loss, relPath) => {
+    if (relPath && relPath !== state.currentPath) return;
+    toast(
+      `⚠ 检测到富文本解析可能丢内容（${loss.before.totalLines} 行 → ${loss.after.totalLines} 行），建议切到「分屏 / 编辑」源码模式编辑`
+    );
   },
   onNavigateLink: handleLinkNavigation,
 });
@@ -451,7 +458,7 @@ function showWelcome(msg = '') {
     '</div>' +
     '</div>' +
     '<div class="w-foot">' +
-    `<button id="wCheckUpdate" class="w-ver-btn" type="button" title="检查 GitHub 最新版本">Spec 阅读器 <span id="wAppVer">v${esc(updater?.getVersion?.() || '0.1.0')}</span> · 检查更新</button>` +
+    `<button id="wCheckUpdate" class="w-ver-btn" type="button" title="检查 GitHub 最新版本">Spec 阅读器 <span id="wAppVer">v${esc(updater?.getVersion?.() || '0.1.1')}</span> · 检查更新</button>` +
     '</div>' +
     '</div></div>';
 }
@@ -882,6 +889,24 @@ async function saveCurrentDoc() {
   if (draft == null) {
     toast('当前文档没有未保存的修改');
     return;
+  }
+
+  if (state.view === 'render') {
+    const diskText = state.workspaceDocCaches.get(wsPath)?.get(relPath)?.text ?? '';
+    const loss = diskText ? analyzeMarkdownLoss(diskText, draft, { strict: false }) : null;
+    if (richCtrl.loadLossInfo || loss) {
+      const report = loss || richCtrl.loadLossInfo;
+      const msg =
+        `检测到保存后文档内容将大幅减少：\n` +
+        `原文档 ${report.before.totalLines} 行（${report.before.headings} 个标题） → 保存后 ${report.after.totalLines} 行（${report.after.headings} 个标题）。\n\n` +
+        `如果这不是你主动大段删除的内容，建议取消保存并切换到「分屏 / 编辑」源码模式查看，避免误截断文档。\n\n` +
+        `是否仍要覆盖保存？`;
+      const proceed = await confirmAction(msg, '防截断保护提醒');
+      if (!proceed) {
+        toast('已取消保存，请切换到「分屏 / 编辑」模式核对原文');
+        return;
+      }
+    }
   }
 
   try {

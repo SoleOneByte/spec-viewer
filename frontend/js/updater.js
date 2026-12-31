@@ -41,7 +41,7 @@ export function initUpdater() {
   const laterBtn = $('#upLaterBtn');
   const installBtn = $('#upInstallBtn');
 
-  let appVersion = '0.1.0';
+  let appVersion = '0.1.1';
   let latestUpdate = null;
   let checking = false;
   let installing = false;
