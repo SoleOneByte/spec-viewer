@@ -3,6 +3,7 @@ mod error;
 mod export;
 mod highlight;
 mod search;
+mod updater;
 mod watcher;
 mod workspace;
 
@@ -26,6 +27,9 @@ use crate::error::AppError;
 use crate::export::{export_window_to_pdf, read_asset_as_data_url, write_exported_html};
 use crate::highlight::{get_highlight_css, highlight_blocks, CodeBlockInput};
 use crate::search::{execute_search, SearchResponse};
+use crate::updater::{
+    check_for_update, download_and_install_update, PendingUpdate, UpdateInfo,
+};
 use crate::watcher::WatcherRegistry;
 use crate::workspace::{
     display_path, image_mime_for_path, parse_asset_uri_path, resolve_safe_path,
@@ -286,6 +290,28 @@ fn reorder_pinned_dirs(
     config.reorder_pinned_dirs(&ordered)
 }
 
+#[tauri::command]
+fn get_app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+async fn check_update(
+    app: AppHandle,
+    pending: State<'_, PendingUpdate>,
+) -> Result<Option<UpdateInfo>, AppError> {
+    check_for_update(&app, &pending).await
+}
+
+#[tauri::command]
+async fn install_update(
+    app: AppHandle,
+    window: WebviewWindow,
+    pending: State<'_, PendingUpdate>,
+) -> Result<(), AppError> {
+    download_and_install_update(app, window, &pending).await
+}
+
 fn create_viewer_window(app: &AppHandle, path: Option<String>) -> Result<String, AppError> {
     let id = NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
     let label = format!("win-{id}");
@@ -408,6 +434,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(ConfigStore::load_or_default(config_dir));
     app.manage(WorkspaceRegistry::default());
     app.manage(WatcherRegistry::default());
+    app.manage(PendingUpdate::default());
 
     let pending = PendingWindowPaths::default();
     let owned_args: Vec<String> = std::env::args_os()
@@ -454,6 +481,8 @@ pub fn run() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         builder = builder
+            .plugin(tauri_plugin_process::init())
+            .plugin(tauri_plugin_updater::Builder::new().build())
             .plugin(tauri_plugin_window_state::Builder::default().build())
             .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
                 let str_args: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
@@ -496,7 +525,10 @@ pub fn run() {
             reorder_recent_workspaces,
             save_folder_order,
             toggle_pinned_dir,
-            reorder_pinned_dirs
+            reorder_pinned_dirs,
+            get_app_version,
+            check_update,
+            install_update
         ])
         .build(tauri::generate_context!())
         .expect("error while building spec-viewer");

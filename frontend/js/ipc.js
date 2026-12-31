@@ -254,6 +254,27 @@ export async function printDoc() {
   return invokeCmd('print_doc');
 }
 
+export async function getAppVersion() {
+  return invokeCmd('get_app_version');
+}
+
+export async function checkUpdate() {
+  return invokeCmd('check_update');
+}
+
+export async function installUpdate() {
+  return invokeCmd('install_update');
+}
+
+export async function subscribeUpdaterProgress(onProgress) {
+  const tauri = getTauri();
+  const listen = tauri?.event?.listen;
+  if (!listen) return null;
+  return listen('updater://progress', (event) => {
+    onProgress?.(event.payload);
+  });
+}
+
 export function getWindowLabel() {
   const tauri = getTauri();
   return tauri?.webviewWindow?.getCurrentWebviewWindow?.()?.label || 'main';

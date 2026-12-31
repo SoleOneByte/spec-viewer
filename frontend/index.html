@@ -108,6 +108,10 @@
             <span id="commentsCount" class="cm-badge" hidden>0</span>
           </button>
           <button id="outlineBtn" class="icon-btn on doc-only" type="button" title="大纲导航">☰</button>
+          <button id="updateAvailBtn" class="update-pill" type="button" hidden title="发现新版本，点击查看并更新">
+            <span class="update-dot" aria-hidden="true"></span>
+            <span id="updateAvailText">新版本</span>
+          </button>
           <button id="themeBtn" class="icon-btn" type="button" title="切换明暗主题">🌙</button>
           <button id="moreBtn" class="icon-btn doc-only" type="button" title="文档信息 / 宽度 / 导出 / 打印">⋯</button>
         </div>
@@ -146,6 +150,10 @@
             <button id="printBtn" class="pop-action" type="button">
               <span>打印</span>
               <span class="kbd" id="printKbd">⌘P</span>
+            </button>
+            <button id="checkUpdateBtn" class="pop-action" type="button">
+              <span>检查更新</span>
+              <span class="kbd" id="updateVerLabel">v0.1.0</span>
             </button>
           </div>
         </div>
@@ -401,6 +409,45 @@
       </span>
       <span class="ctx-label">打开 Markdown 文件</span>
     </button>
+  </div>
+
+  <div id="updateModal" class="search-mask update-mask" role="dialog" aria-modal="true" aria-labelledby="upModalTitle">
+    <div class="update-modal">
+      <div class="up-head">
+        <div class="up-head-title">
+          <span class="up-icon" aria-hidden="true">↑</span>
+          <span id="upModalTitle">发现新版本</span>
+        </div>
+        <button id="upCloseBtn" class="icon-btn" type="button" title="关闭" aria-label="关闭">✕</button>
+      </div>
+      <div class="up-body">
+        <div class="up-ver-row">
+          <span id="upCurVer" class="up-ver-tag">v0.1.0</span>
+          <span class="up-ver-arrow" aria-hidden="true">→</span>
+          <span id="upNextVer" class="up-ver-tag next">v0.2.0</span>
+          <span id="upDate" class="up-date" hidden></span>
+        </div>
+        <div class="up-notes-label">更新说明</div>
+        <div id="upNotes" class="up-notes"></div>
+        <div id="upProgressWrap" class="up-progress" hidden>
+          <div class="up-progress-meta">
+            <span id="upProgressText">正在下载更新…</span>
+            <span id="upProgressPct">0%</span>
+          </div>
+          <div class="up-bar">
+            <div id="upProgressFill" class="up-bar-fill"></div>
+          </div>
+        </div>
+        <div id="upError" class="up-error" hidden></div>
+      </div>
+      <div class="up-foot">
+        <button id="upSkipBtn" class="btn small" type="button">跳过此版本</button>
+        <div class="up-foot-right">
+          <button id="upLaterBtn" class="btn small" type="button">稍后提醒</button>
+          <button id="upInstallBtn" class="btn small primary" type="button">立即更新并重启</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <div id="dropOverlay"><div class="do-inner">📂 释放以打开文件夹或 Markdown 文件</div></div>

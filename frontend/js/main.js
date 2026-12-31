@@ -69,10 +69,12 @@ import { closeSearchModal, initDocSearchHighlighter, openSearchModal, runSearch 
 import { RichMarkdownController } from './rich-editor.js';
 import { initContextMenu } from './context-menu.js';
 import { initReviewComments } from './comments.js';
+import { initUpdater } from './updater.js';
 
 const isMac = navigator.platform.toUpperCase().includes('MAC');
 let reviewComments = null;
 let docSearch = null;
+let updater = null;
 let workspaceLoadSeq = 0;
 let docRenderSeq = 0;
 let splitPreviewSeq = 0;
@@ -447,6 +449,9 @@ function showWelcome(msg = '') {
     `<div class="w-sc"><span>打印</span>${kbd('P')}</div>` +
     `<div class="w-sc"><span>收起 / 展开侧边栏</span>${kbd('B')}</div>` +
     '</div>' +
+    '</div>' +
+    '<div class="w-foot">' +
+    `<button id="wCheckUpdate" class="w-ver-btn" type="button" title="检查 GitHub 最新版本">Spec 阅读器 <span id="wAppVer">v${esc(updater?.getVersion?.() || '0.1.0')}</span> · 检查更新</button>` +
     '</div>' +
     '</div></div>';
 }
@@ -1497,6 +1502,7 @@ function getCurrentMarkdownSnapshot() {
 
 function wireEvents() {
   wireColumnResizers();
+  updater = initUpdater();
   initContextMenu({
     getState: () => state,
     getRichController: () => richCtrl,
@@ -1913,6 +1919,11 @@ function wireEvents() {
   });
 
   $('#content').addEventListener('click', async (e) => {
+    if (e.target.closest('#wCheckUpdate')) {
+      e.stopPropagation();
+      updater?.check({ manual: true });
+      return;
+    }
     if (e.target.closest('[data-close-doc]')) {
       e.stopPropagation();
       closeCurrentDocToHome();
@@ -2054,6 +2065,10 @@ function wireEvents() {
         }
         e.target.blur();
       }
+      return;
+    }
+
+    if ($('#updateModal')?.classList.contains('show')) {
       return;
     }
 

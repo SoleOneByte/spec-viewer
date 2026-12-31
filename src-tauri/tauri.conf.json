@@ -29,6 +29,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "createUpdaterArtifacts": true,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -48,6 +49,17 @@
     "windows": {
       "nsis": {
         "languages": ["SimpChinese", "TradChinese", "English"]
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZGQjU3NTAzRjdCRjY5QzkKUldUSmFiLzNBM1cxL3hmZXRiV2VwOGdmdzZYYTVVT1l0OXJWOStTQmhoN2EyQ1pabGVON0ROMVIK",
+      "endpoints": [
+        "https://github.com/SoleOneByte/spec-viewer/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

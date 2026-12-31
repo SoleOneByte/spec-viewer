@@ -16,6 +16,9 @@ pub enum AppError {
 
     #[error("配置序列化错误: {0}")]
     Serde(#[from] serde_json::Error),
+
+    #[error("{0}")]
+    Updater(String),
 }
 
 #[derive(Serialize)]
@@ -35,6 +38,7 @@ impl Serialize for AppError {
             AppError::InvalidPath(_) => "INVALID_PATH",
             AppError::Io(_) => "IO_ERROR",
             AppError::Serde(_) => "SERDE_ERROR",
+            AppError::Updater(_) => "UPDATER_ERROR",
         };
         ErrorPayload {
             code,

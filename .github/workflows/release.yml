@@ -58,11 +58,14 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: src-tauri
           args: ${{ matrix.args }}
+          includeUpdaterJson: true
           tagName: v__VERSION__
           releaseName: 'Spec Viewer v__VERSION__'
-          releaseBody: 'Cross-platform release for macOS, Windows, and Linux.'
+          releaseBody: 'Cross-platform release for macOS, Windows, and Linux. Supports in-app auto-update.'
           releaseDraft: true
           prerelease: false
