@@ -111,9 +111,3 @@ cargo tauri build
 1. 同步更新 [src-tauri/tauri.conf.json](src-tauri/tauri.conf.json) 与 [src-tauri/Cargo.toml](src-tauri/Cargo.toml) 中的版本号。
 2. 提交代码并推送 `v*` 标签（如 `git tag -a v0.1.2 -m "Release v0.1.2" && git push origin main v0.1.2`），[.github/workflows/release.yml](.github/workflows/release.yml) 将自动在 macOS（Universal）、Windows 与 Linux 上运行测试、打包签名并生成 `latest.json`。
 3. 在 GitHub Releases 页面确认产物后点击 **Publish release**，旧版客户端即可自动检测到更新。
-
----
-
-## 相关文档
-- 工程设计文档：[docs/DESIGN.md](docs/DESIGN.md)
-- 原始单文件网页版：[docs/spec-viewer.html](docs/spec-viewer.html)
